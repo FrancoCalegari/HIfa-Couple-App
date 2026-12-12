@@ -93,8 +93,8 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build signed Release APK and AAB
-        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+      - name: Build signed Release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Stage release assets
         run: |
@@ -104,16 +104,12 @@ jobs:
             exit 1
           fi
           APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
-          MAP_SRC="app/build/outputs/mapping/release/mapping.txt"
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "::error::No se encontró ningún APK de release compilado."
+            exit 1
+          fi
 
           cp "$APK_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}.apk"
-          if [ -n "$AAB_SRC" ] && [ -f "$AAB_SRC" ]; then
-            cp "$AAB_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}.aab"
-          fi
-          if [ -f "$MAP_SRC" ]; then
-            cp "$MAP_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}-mapping.txt"
-          fi
           ls -lh dist/
 
       - name: Create GitHub Release
@@ -125,10 +121,10 @@ jobs:
             Release automática de **HIfa Couple App** (`${{ env.RELEASE_TAG }}`).
 
             - ${{ env.SIGNING_NOTE }}
-            - Incluye APK instalable, Android App Bundle (`.aab`) y archivo `mapping.txt` de R8.
+            - Incluye únicamente el APK instalable firmado (`HIfa-Couple-App-${{ env.RELEASE_TAG }}.apk`).
           prerelease: ${{ inputs.prerelease || false }}
           generate_release_notes: true
-          files: dist/*
+          files: dist/*.apk
 
       - name: Clean up temporary keystore
         if: always()
