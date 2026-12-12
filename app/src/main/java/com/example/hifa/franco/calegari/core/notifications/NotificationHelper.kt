@@ -17,6 +17,9 @@ import com.example.hifa.franco.calegari.R
 object NotificationHelper {
     const val CHANNEL_PARTNER = "hifa_partner"
     const val CHANNEL_CALENDAR = "hifa_calendar"
+    const val CHANNEL_UPDATES = "hifa_updates"
+    const val EXTRA_OPEN_APP_UPDATE = "hifa_open_app_update"
+    private const val UPDATE_NOTIFICATION_ID = 20_001
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -35,8 +38,16 @@ object NotificationHelper {
             ).apply {
                 description = "Recordatorios locales para tus eventos en la agenda compartida."
             }
+            val updatesChannel = NotificationChannel(
+                CHANNEL_UPDATES,
+                "Actualizaciones de la app",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Avisos cuando hay una nueva versión de HIfa Couple App disponible."
+            }
             nm.createNotificationChannel(partnerChannel)
             nm.createNotificationChannel(calendarChannel)
+            nm.createNotificationChannel(updatesChannel)
         }
     }
 
@@ -100,6 +111,51 @@ object NotificationHelper {
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun showUpdateNotification(
+        context: Context,
+        tagName: String,
+        releaseTitle: String
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_APP_UPDATE, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val bodyText = "Versión $tagName disponible (${releaseTitle.ifBlank { "HIfa Couple App" }}). Tocá para descargar e instalar."
+        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Nueva actualización de Hifa ($tagName)")
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
         }
     }

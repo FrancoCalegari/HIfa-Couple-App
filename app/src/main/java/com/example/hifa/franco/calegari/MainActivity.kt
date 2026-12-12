@@ -35,6 +35,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.hifa.franco.calegari.core.notifications.CalendarReminderScheduler
 import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
 import com.example.hifa.franco.calegari.core.notifications.PartnerNotificationsScheduler
+import com.example.hifa.franco.calegari.ui.components.AppUpdateDialog
 import com.example.hifa.franco.calegari.ui.components.HifaLoadingBox
 import com.example.hifa.franco.calegari.ui.screens.agenda.AgendaScreen
 import com.example.hifa.franco.calegari.ui.screens.auth.AuthScreen
@@ -67,6 +68,7 @@ private val mainTabRoutes = mainTabs.map { it.route }.toSet()
 class MainActivity : ComponentActivity() {
     private val deepLinkPairCode = MutableStateFlow<String?>(null)
     private val shortcutTargetRoute = MutableStateFlow<String?>(null)
+    private val openUpdatePrompt = MutableStateFlow(false)
 
     private fun handleIncomingIntent(intent: Intent?) {
         val code = intent?.data?.getQueryParameter("pair")
@@ -79,6 +81,9 @@ class MainActivity : ComponentActivity() {
         val targetRoute = HifaShortcutRouter.resolveTargetRoute(intent)
         if (targetRoute != null) {
             shortcutTargetRoute.value = targetRoute
+        }
+        if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_APP_UPDATE, false) == true) {
+            openUpdatePrompt.value = true
         }
     }
 
@@ -102,14 +107,27 @@ class MainActivity : ComponentActivity() {
                 )
             )
             val uiState by sessionVm.uiState.collectAsState()
+            val updateState by app.container.appUpdateController.uiState.collectAsState()
             val incomingPairCode by deepLinkPairCode.collectAsState()
             val incomingShortcutRoute by shortcutTargetRoute.collectAsState()
+            val requestOpenUpdate by openUpdatePrompt.collectAsState()
             val context = LocalContext.current
             var askedNotifPermThisSession by remember { mutableStateOf(false) }
 
             val notifPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { }
+
+            LaunchedEffect(Unit) {
+                app.container.appUpdateController.checkForUpdates(manual = false)
+            }
+
+            LaunchedEffect(requestOpenUpdate) {
+                if (requestOpenUpdate) {
+                    openUpdatePrompt.value = false
+                    app.container.appUpdateController.checkForUpdates(manual = false, forceDialog = true)
+                }
+            }
 
             LaunchedEffect(incomingPairCode) {
                 val code = incomingPairCode
@@ -348,6 +366,7 @@ class MainActivity : ComponentActivity() {
                                                     },
                                                     debugMode = uiState.debugMode,
                                                     onSetDebugMode = sessionVm::setDebugMode,
+                                                    appUpdateController = app.container.appUpdateController,
                                                     onRefresh = sessionVm::bootstrap,
                                                     onLogout = sessionVm::logout
                                                 )
@@ -422,6 +441,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    AppUpdateDialog(
+                        state = updateState,
+                        controller = app.container.appUpdateController
+                    )
                 }
             }
         }

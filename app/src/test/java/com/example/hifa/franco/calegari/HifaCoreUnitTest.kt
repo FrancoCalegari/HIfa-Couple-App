@@ -11,6 +11,8 @@ import com.example.hifa.franco.calegari.core.scanner.ReceiptScanHelper
 import com.example.hifa.franco.calegari.core.scanner.ReceiptSocOptimizer
 import com.example.hifa.franco.calegari.core.scanner.SocHardwareProfile
 import com.example.hifa.franco.calegari.core.scanner.SocVendor
+import com.example.hifa.franco.calegari.core.updater.AppUpdateVersionHelper
+import com.example.hifa.franco.calegari.core.updater.GitHubReleaseAssetDto
 import com.example.hifa.franco.calegari.data.model.*
 import com.example.hifa.franco.calegari.ui.components.formatMoney
 import com.example.hifa.franco.calegari.widget.WidgetSnapshotHelpers
@@ -1145,5 +1147,53 @@ class HifaCoreUnitTest {
             HifaShortcutRouter.ACTION_OPEN_DAYS,
             HifaShortcutRouter.actionForRoute(HifaShortcutRouter.ROUTE_DASHBOARD)
         )
+    }
+
+    @Test
+    fun appUpdateVersionHelper_comparesVersionsAndParsesGitHubReleases() {
+        assertTrue(AppUpdateVersionHelper.isNewerVersion("v1.0.1", "1.0"))
+        assertTrue(AppUpdateVersionHelper.isNewerVersion("v1.2.0", "1.0"))
+        assertTrue(AppUpdateVersionHelper.isNewerVersion("2.0.0", "1.9.9"))
+        assertFalse(AppUpdateVersionHelper.isNewerVersion("v1.0.0", "1.0"))
+        assertFalse(AppUpdateVersionHelper.isNewerVersion("v0.9.9", "1.0"))
+        assertTrue(AppUpdateVersionHelper.isNewerVersion("v1.1.0-rc1", "1.0"))
+
+        val preferred = AppUpdateVersionHelper.pickApkAsset(
+            listOf(
+                GitHubReleaseAssetDto("HIfa-Couple-App-v1.1.0-mapping.txt", "https://example.com/map.txt", 1000L),
+                GitHubReleaseAssetDto("app-debug.apk", "https://example.com/debug.apk", 5000L),
+                GitHubReleaseAssetDto("HIfa-Couple-App-v1.1.0.apk", "https://example.com/release.apk", 18_500_000L)
+            )
+        )
+        assertEquals("HIfa-Couple-App-v1.1.0.apk", preferred?.name)
+        assertEquals("https://example.com/release.apk", preferred?.browser_download_url)
+
+        val releaseJson = """
+            {
+              "tag_name": "v1.1.0",
+              "name": "HIfa Couple App v1.1.0",
+              "body": "- Widgets y accesos directos\n- Actualizador automático",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/FrancoCalegari/HIfa-Couple-App/releases/tag/v1.1.0",
+              "published_at": "2026-12-12T00:00:00Z",
+              "assets": [
+                {
+                  "name": "HIfa-Couple-App-v1.1.0.apk",
+                  "browser_download_url": "https://github.com/FrancoCalegari/HIfa-Couple-App/releases/download/v1.1.0/HIfa-Couple-App-v1.1.0.apk",
+                  "size": 19398656,
+                  "content_type": "application/vnd.android.package-archive"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val update = AppUpdateVersionHelper.parseSingleRelease(releaseJson, currentVersionName = "1.0")
+        assertNotNull(update)
+        assertEquals("v1.1.0", update?.tagName)
+        assertEquals("1.1.0", update?.versionName)
+        assertEquals("18.5 MB", AppUpdateVersionHelper.formatBytes(update?.assetSizeBytes ?: 0L))
+
+        assertNull(AppUpdateVersionHelper.parseSingleRelease(releaseJson, currentVersionName = "1.1.0"))
     }
 }

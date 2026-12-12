@@ -10,12 +10,19 @@ android {
         version = release(37)
     }
 
+    val versionNameOverride = providers.environmentVariable("HIFA_VERSION_NAME")
+        .orElse(providers.gradleProperty("HIFA_VERSION_NAME"))
+        .orNull?.trim()?.takeIf { it.isNotBlank() }
+    val versionCodeOverride = providers.environmentVariable("HIFA_VERSION_CODE")
+        .orElse(providers.gradleProperty("HIFA_VERSION_CODE"))
+        .orNull?.trim()?.toIntOrNull()
+
     defaultConfig {
         applicationId = "com.example.hifa.franco.calegari"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = versionCodeOverride ?: 1
+        versionName = versionNameOverride ?: "1.0"
 
         buildConfigField("String", "WEB_URL", "\"https://hifa-proyecto.vercel.app/\"")
         buildConfigField("String", "API_BASE_URL", "\"https://hifa-proyecto.vercel.app/api/v1/\"")

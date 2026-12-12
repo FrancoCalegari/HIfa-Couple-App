@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +23,9 @@ class TokenStorage(private val context: Context) {
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled_pref")
         val LAST_NOTIFIED_ID = intPreferencesKey("last_notified_id")
         val DEBUG_MODE = booleanPreferencesKey("debug_mode_pref")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
+        val LAST_NOTIFIED_UPDATE_TAG = stringPreferencesKey("last_notified_update_tag")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
     }
 
     @Volatile
@@ -107,6 +111,38 @@ class TokenStorage(private val context: Context) {
     suspend fun setDebugMode(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DEBUG_MODE] = enabled
+        }
+    }
+
+    suspend fun getSkippedUpdateTag(): String {
+        return context.dataStore.data.first()[Keys.SKIPPED_UPDATE_TAG].orEmpty()
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        context.dataStore.edit { prefs ->
+            if (tag.isBlank()) prefs.remove(Keys.SKIPPED_UPDATE_TAG)
+            else prefs[Keys.SKIPPED_UPDATE_TAG] = tag
+        }
+    }
+
+    suspend fun getLastNotifiedUpdateTag(): String {
+        return context.dataStore.data.first()[Keys.LAST_NOTIFIED_UPDATE_TAG].orEmpty()
+    }
+
+    suspend fun setLastNotifiedUpdateTag(tag: String) {
+        context.dataStore.edit { prefs ->
+            if (tag.isBlank()) prefs.remove(Keys.LAST_NOTIFIED_UPDATE_TAG)
+            else prefs[Keys.LAST_NOTIFIED_UPDATE_TAG] = tag
+        }
+    }
+
+    suspend fun getLastUpdateCheckMs(): Long {
+        return context.dataStore.data.first()[Keys.LAST_UPDATE_CHECK_MS] ?: 0L
+    }
+
+    suspend fun setLastUpdateCheckMs(ms: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_MS] = ms
         }
     }
 }

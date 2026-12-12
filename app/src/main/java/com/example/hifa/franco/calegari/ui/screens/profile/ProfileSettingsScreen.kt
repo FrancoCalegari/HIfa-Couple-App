@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import com.example.hifa.franco.calegari.BuildConfig
 import com.example.hifa.franco.calegari.core.network.ApiResult
 import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
+import com.example.hifa.franco.calegari.core.updater.AppUpdateController
+import com.example.hifa.franco.calegari.core.updater.AppUpdateStage
+import com.example.hifa.franco.calegari.core.updater.AppUpdateUiState
 import com.example.hifa.franco.calegari.data.model.CoupleDto
 import com.example.hifa.franco.calegari.data.model.TastesDto
 import com.example.hifa.franco.calegari.data.model.UserDto
@@ -62,12 +65,15 @@ fun ProfileSettingsScreen(
     onSaveCoupleProfile: (relationshipStart: String, motto: String, tastes: TastesDto) -> Unit,
     debugMode: Boolean = false,
     onSetDebugMode: (Boolean) -> Unit = {},
+    appUpdateController: AppUpdateController? = null,
     onRefresh: () -> Unit,
     onLogout: () -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) } // 0: Mi Perfil, 1: Gustos Pareja
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val updateUiState by (appUpdateController?.uiState?.collectAsState()
+        ?: remember { mutableStateOf(AppUpdateUiState()) })
 
     var firstName by remember(user) { mutableStateOf(user.first_name) }
     var lastName by remember(user) { mutableStateOf(user.last_name) }
@@ -324,6 +330,59 @@ fun ProfileSettingsScreen(
                                         serverStatus!!,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+
+                            Text(
+                                "Versión instalada: v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (appUpdateController != null) {
+                                val isCheckingUpdate = updateUiState.stage == AppUpdateStage.CHECKING
+                                val foundUpdate = updateUiState.availableUpdate
+                                OutlinedButton(
+                                    onClick = {
+                                        appUpdateController.checkForUpdates(
+                                            manual = foundUpdate == null,
+                                            forceDialog = true
+                                        )
+                                    },
+                                    enabled = !isCheckingUpdate,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (isCheckingUpdate) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        when {
+                                            isCheckingUpdate -> "Buscando actualizaciones..."
+                                            foundUpdate != null -> "Actualizar a ${foundUpdate.tagName}"
+                                            else -> "Buscar actualizaciones"
+                                        }
+                                    )
+                                }
+
+                                updateUiState.statusMessage?.let { msg ->
+                                    Text(
+                                        msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                updateUiState.errorMessage?.let { err ->
+                                    Text(
+                                        err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
                                     )
                                 }
                             }

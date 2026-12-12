@@ -23,6 +23,10 @@ class PartnerNotificationsWorker(
         val app = applicationContext as? HifaApp ?: return Result.success()
         val container = app.container
 
+        if (NotificationHelper.canPostNotifications(applicationContext)) {
+            runCatching { container.appUpdateController.checkInBackgroundAndNotify() }
+        }
+
         if (container.tokenStorage.getTokenSync().isNullOrBlank()) {
             return Result.success()
         }

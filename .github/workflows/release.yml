@@ -44,14 +44,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Resolve release tag
+      - name: Resolve release tag and version
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag_name }}"
           else
             TAG="${{ github.ref_name }}"
           fi
+          CLEAN_VER="${TAG#v}"
+          CLEAN_VER="${CLEAN_VER#V}"
+          BASE_VER="${CLEAN_VER%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH _ <<< "$BASE_VER"
+          if [[ "$MAJOR" =~ ^[0-9]+$ ]] && [[ "${MINOR:-0}" =~ ^[0-9]+$ ]] && [[ "${PATCH:-0}" =~ ^[0-9]+$ ]]; then
+            VER_CODE=$(( MAJOR * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))
+          else
+            VER_CODE="${{ github.run_number }}"
+          fi
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "HIFA_VERSION_NAME=${CLEAN_VER}" >> "$GITHUB_ENV"
+          echo "HIFA_VERSION_CODE=${VER_CODE}" >> "$GITHUB_ENV"
+          echo "Resolved tag=${TAG}, versionName=${CLEAN_VER}, versionCode=${VER_CODE}"
 
       - name: Prepare Android signing keystore
         env:

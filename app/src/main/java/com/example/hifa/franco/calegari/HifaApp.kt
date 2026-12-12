@@ -7,6 +7,7 @@ import com.example.hifa.franco.calegari.core.network.AuthInterceptor
 import com.example.hifa.franco.calegari.core.network.HifaApiService
 import com.example.hifa.franco.calegari.core.network.UnauthorizedInterceptor
 import com.example.hifa.franco.calegari.core.storage.TokenStorage
+import com.example.hifa.franco.calegari.core.updater.AppUpdateController
 import com.example.hifa.franco.calegari.data.repository.HifaRepository
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -58,6 +59,10 @@ class AppContainer(application: Application) {
 
     val repository: HifaRepository by lazy {
         HifaRepository(apiService, tokenStorage, application)
+    }
+
+    val appUpdateController: AppUpdateController by lazy {
+        AppUpdateController(application, tokenStorage)
     }
 }
 

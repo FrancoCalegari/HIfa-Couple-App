@@ -34,3 +34,10 @@
     public <init>();
 }
 
+-keep,allowobfuscation @kotlinx.serialization.Serializable class com.example.hifa.franco.calegari.core.updater.** {
+    public static ** Companion;
+}
+-keepclassmembers,allowobfuscation class com.example.hifa.franco.calegari.core.updater.*$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
