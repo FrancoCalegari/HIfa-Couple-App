@@ -72,37 +72,23 @@ jobs:
           KEY_ALIAS_SECRET: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS_SECRET" ] && [ -n "$KEY_PASS" ]; then
-            KS_FILE="${{ runner.temp }}/hifa-release.jks"
-            python3 -c 'import base64, os, re, sys; raw = os.environ["KEYSTORE_B64"].strip(); raw = raw.split(",", 1)[1] if raw.startswith("data:") and "," in raw else raw; cleaned = re.sub(r"\s+", "", raw); cleaned += "=" * ((-len(cleaned)) % 4); data = base64.b64decode(cleaned); open(sys.argv[1], "wb").write(data); print(f"Keystore decodificado ({len(data)} bytes)")' "$KS_FILE"
-            if ! KEYTOOL_OUT="$(keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_SECRET" 2>&1)"; then
-              echo "::error::Error verificando keystore/alias/password con keytool:"
-              echo "$KEYTOOL_OUT"
-              exit 1
-            fi
-            echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
-            echo "HIFA_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
-            echo "HIFA_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
-            echo "HIFA_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
-            echo "SIGNING_NOTE=Firmado con el keystore configurado en GitHub Secrets." >> "$GITHUB_ENV"
-          else
-            KS_FILE="${{ runner.temp }}/hifa-ephemeral-release.jks"
-            keytool -genkeypair -v \
-              -keystore "$KS_FILE" \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias hifa-ci \
-              -storepass "hifa-ci-release" \
-              -keypass "hifa-ci-release" \
-              -dname "CN=HIfa Couple App, O=HIfa, C=AR"
-            echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
-            echo "HIFA_KEYSTORE_PASSWORD=hifa-ci-release" >> "$GITHUB_ENV"
-            echo "HIFA_KEY_ALIAS=hifa-ci" >> "$GITHUB_ENV"
-            echo "HIFA_KEY_PASSWORD=hifa-ci-release" >> "$GITHUB_ENV"
-            echo "SIGNING_NOTE=Firmado con clave efímera de CI (configurar secrets RELEASE_KEYSTORE_* para firma persistente)." >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS_SECRET" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Faltan secrets obligatorios para firmar la release (RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD)."
+            exit 1
           fi
+
+          KS_FILE="${{ runner.temp }}/hifa-release.jks"
+          python3 -c 'import base64, os, re, sys; raw = os.environ["KEYSTORE_B64"].strip(); raw = raw.split(",", 1)[1] if raw.startswith("data:") and "," in raw else raw; cleaned = re.sub(r"\s+", "", raw); cleaned += "=" * ((-len(cleaned)) % 4); data = base64.b64decode(cleaned); open(sys.argv[1], "wb").write(data); print(f"Keystore decodificado ({len(data)} bytes)")' "$KS_FILE"
+          if ! KEYTOOL_OUT="$(keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_SECRET" 2>&1)"; then
+            echo "::error::Error verificando keystore/alias/password con keytool:"
+            echo "$KEYTOOL_OUT"
+            exit 1
+          fi
+          echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+          echo "HIFA_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+          echo "HIFA_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
+          echo "HIFA_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+          echo "SIGNING_NOTE=Firmado con el keystore configurado en GitHub Secrets." >> "$GITHUB_ENV"
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
@@ -113,6 +99,10 @@ jobs:
       - name: Stage release assets
         run: |
           mkdir -p dist
+          if find app/build/outputs/apk/release -name '*-unsigned.apk' | grep -q .; then
+            echo "::error::Se generó un APK sin firmar; abortando release."
+            exit 1
+          fi
           APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
           AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
           MAP_SRC="app/build/outputs/mapping/release/mapping.txt"

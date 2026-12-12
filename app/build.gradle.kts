@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -30,18 +32,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    val keystorePath = providers.environmentVariable("HIFA_KEYSTORE_PATH")
-        .orElse(providers.gradleProperty("HIFA_KEYSTORE_PATH"))
-        .orNull
-    val keystorePassword = providers.environmentVariable("HIFA_KEYSTORE_PASSWORD")
-        .orElse(providers.gradleProperty("HIFA_KEYSTORE_PASSWORD"))
-        .orNull
-    val keyAliasProp = providers.environmentVariable("HIFA_KEY_ALIAS")
-        .orElse(providers.gradleProperty("HIFA_KEY_ALIAS"))
-        .orNull
-    val keyPasswordProp = providers.environmentVariable("HIFA_KEY_PASSWORD")
-        .orElse(providers.gradleProperty("HIFA_KEY_PASSWORD"))
-        .orNull
+    val localKeystoreProps = Properties().apply {
+        val propsFile = rootProject.file("keystore.properties")
+        if (propsFile.exists()) {
+            propsFile.inputStream().use { load(it) }
+        }
+    }
+    fun resolveSigningProp(envAndGradleKey: String, fileKey: String): String? =
+        providers.environmentVariable(envAndGradleKey)
+            .orElse(providers.gradleProperty(envAndGradleKey))
+            .orNull?.trim()?.takeIf { it.isNotBlank() }
+            ?: localKeystoreProps.getProperty(fileKey)?.trim()?.takeIf { it.isNotBlank() }
+
+    val keystorePath = resolveSigningProp("HIFA_KEYSTORE_PATH", "storeFile")
+    val keystorePassword = resolveSigningProp("HIFA_KEYSTORE_PASSWORD", "storePassword")
+    val keyAliasProp = resolveSigningProp("HIFA_KEY_ALIAS", "keyAlias")
+    val keyPasswordProp = resolveSigningProp("HIFA_KEY_PASSWORD", "keyPassword")
     val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
         !keystorePassword.isNullOrBlank() &&
         !keyAliasProp.isNullOrBlank() &&
