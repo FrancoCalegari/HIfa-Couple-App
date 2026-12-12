@@ -74,7 +74,8 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS_SECRET" ] && [ -n "$KEY_PASS" ]; then
             KS_FILE="${{ runner.temp }}/hifa-release.jks"
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            python3 -c 'import base64, os, re, sys; raw = os.environ["KEYSTORE_B64"].strip(); raw = raw.split(",", 1)[1] if raw.startswith("data:") and "," in raw else raw; cleaned = re.sub(r"\s+", "", raw); cleaned += "=" * ((-len(cleaned)) % 4); data = base64.b64decode(cleaned); open(sys.argv[1], "wb").write(data); print(f"Keystore decodificado ({len(data)} bytes)")' "$KS_FILE"
+            keytool -list -keystore "$KS_FILE" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_SECRET" >/dev/null
             echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
             echo "HIFA_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
             echo "HIFA_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
