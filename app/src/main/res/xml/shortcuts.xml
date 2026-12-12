@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_cycle"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_cycle"
+        android:shortcutShortLabel="@string/shortcut_cycle_short"
+        android:shortcutLongLabel="@string/shortcut_cycle_long">
+        <intent
+            android:action="com.example.hifa.franco.calegari.OPEN_CYCLE"
+            android:targetPackage="com.example.hifa.franco.calegari"
+            android:targetClass="com.example.hifa.franco.calegari.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_notitas"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_notitas"
+        android:shortcutShortLabel="@string/shortcut_notitas_short"
+        android:shortcutLongLabel="@string/shortcut_notitas_long">
+        <intent
+            android:action="com.example.hifa.franco.calegari.OPEN_NOTITAS"
+            android:targetPackage="com.example.hifa.franco.calegari"
+            android:targetClass="com.example.hifa.franco.calegari.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_days_together"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_days"
+        android:shortcutShortLabel="@string/shortcut_days_short"
+        android:shortcutLongLabel="@string/shortcut_days_long">
+        <intent
+            android:action="com.example.hifa.franco.calegari.OPEN_DAYS"
+            android:targetPackage="com.example.hifa.franco.calegari"
+            android:targetClass="com.example.hifa.franco.calegari.MainActivity" />
+    </shortcut>
+</shortcuts>

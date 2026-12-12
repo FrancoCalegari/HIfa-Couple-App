@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Hifa Parejas</string>
+    <string name="shortcut_cycle_short">Ciclo</string>
+    <string name="shortcut_cycle_long">Ciclo menstrual</string>
+    <string name="shortcut_notitas_short">Notitas</string>
+    <string name="shortcut_notitas_long">Notitas en pareja</string>
+    <string name="shortcut_days_short">Días juntos</string>
+    <string name="shortcut_days_long">Cantidad de días juntos</string>
+    <string name="widget_notitas_label">Notitas en Pareja</string>
+    <string name="widget_notitas_description">Muestra la notita enviada a tu pareja y la notita que recibiste.</string>
+    <string name="widget_days_label">Días Juntos</string>
+    <string name="widget_days_description">Muestra el contador de días juntos con tu pareja.</string>
+    <string name="widget_cycle_label">Ciclo Menstrual</string>
+    <string name="widget_cycle_description">Muestra el próximo período, ovulación y estado del día.</string>
+</resources>

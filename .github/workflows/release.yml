@@ -1,0 +1,131 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Tag de la release (ej. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+        type: string
+      prerelease:
+        description: 'Marcar como pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Deploy GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Prepare Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS_SECRET" ] && [ -n "$KEY_PASS" ]; then
+            KS_FILE="${{ runner.temp }}/hifa-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+            echo "HIFA_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "HIFA_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
+            echo "HIFA_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_NOTE=Firmado con el keystore configurado en GitHub Secrets." >> "$GITHUB_ENV"
+          else
+            KS_FILE="${{ runner.temp }}/hifa-ephemeral-release.jks"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias hifa-ci \
+              -storepass "hifa-ci-release" \
+              -keypass "hifa-ci-release" \
+              -dname "CN=HIfa Couple App, O=HIfa, C=AR"
+            echo "HIFA_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+            echo "HIFA_KEYSTORE_PASSWORD=hifa-ci-release" >> "$GITHUB_ENV"
+            echo "HIFA_KEY_ALIAS=hifa-ci" >> "$GITHUB_ENV"
+            echo "HIFA_KEY_PASSWORD=hifa-ci-release" >> "$GITHUB_ENV"
+            echo "SIGNING_NOTE=Firmado con clave efímera de CI (configurar secrets RELEASE_KEYSTORE_* para firma persistente)." >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build signed Release APK and AAB
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Stage release assets
+        run: |
+          mkdir -p dist
+          APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
+          MAP_SRC="app/build/outputs/mapping/release/mapping.txt"
+
+          cp "$APK_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}.apk"
+          if [ -n "$AAB_SRC" ] && [ -f "$AAB_SRC" ]; then
+            cp "$AAB_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}.aab"
+          fi
+          if [ -f "$MAP_SRC" ]; then
+            cp "$MAP_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}-mapping.txt"
+          fi
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: HIfa Couple App ${{ env.RELEASE_TAG }}
+          body: |
+            Release automática de **HIfa Couple App** (`${{ env.RELEASE_TAG }}`).
+
+            - ${{ env.SIGNING_NOTE }}
+            - Incluye APK instalable, Android App Bundle (`.aab`) y archivo `mapping.txt` de R8.
+          prerelease: ${{ inputs.prerelease || false }}
+          generate_release_notes: true
+          files: dist/*
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: |
+          if [ -n "${HIFA_KEYSTORE_PATH:-}" ] && [ -f "$HIFA_KEYSTORE_PATH" ]; then
+            rm -f "$HIFA_KEYSTORE_PATH"
+          fi
