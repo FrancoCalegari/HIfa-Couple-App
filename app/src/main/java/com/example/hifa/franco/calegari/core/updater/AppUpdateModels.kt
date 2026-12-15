@@ -97,6 +97,25 @@ object AppUpdateVersionHelper {
     private val minCodeBodyRegex = Regex("""(?:minSupportedVersionCode|min_supported_version_code)[*`]*\s*[:=#]\s*[*`]*(\d+)""", RegexOption.IGNORE_CASE)
     private val mandatoryBodyRegex = Regex("""mandatory[*`]*\s*[:=]\s*[*`]*(true|1|si|sí)""", RegexOption.IGNORE_CASE)
     private val versionCodeBodyRegex = Regex("""(?:versionCode|version_code)[*`]*\s*[:=#]\s*[*`]*(\d+)""", RegexOption.IGNORE_CASE)
+    private val htmlCommentRegex = Regex("""<!--.*?-->""", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val internalNoiseLineRegex = Regex(
+        """(?i)(keystore|\.jks\b|\bapk\b|\.aab\b|mapping\.txt|github\s*secrets?|firmad[oa]\s+con|^\s*[-*]?\s*`?(?:versionCode|minSupportedVersionCode|mandatory|sha256|sha-256)\s*[:=]|^\s*\*\*Full Changelog\*\*:|^\s*Release automática de\s+)"""
+    )
+
+    fun sanitizeReleaseNotes(raw: String): String {
+        val withoutComments = raw.replace(htmlCommentRegex, "")
+        val cleanedLines = withoutComments
+            .lines()
+            .map { it.trimEnd() }
+            .filter { line ->
+                val trimmed = line.trim()
+                trimmed.isEmpty() || !internalNoiseLineRegex.containsMatchIn(trimmed)
+            }
+        return cleanedLines
+            .joinToString("\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
 
     fun cleanVersionString(raw: String): String {
         return raw.trim()
@@ -217,7 +236,7 @@ object AppUpdateVersionHelper {
             tagName = tag,
             versionName = cleanRemoteName,
             title = "HIfa Couple App $tag",
-            releaseNotes = latest.changelog.trim(),
+            releaseNotes = sanitizeReleaseNotes(latest.changelog),
             downloadUrl = downloadUrl,
             assetName = latest.fileName.trim().ifBlank { "HIfa-Couple-App-$tag.apk" },
             assetSizeBytes = latest.sizeBytes,
@@ -264,7 +283,7 @@ object AppUpdateVersionHelper {
             tagName = tag,
             versionName = cleanVersion,
             title = release.name.trim().ifBlank { "HIfa Couple App $tag" },
-            releaseNotes = body,
+            releaseNotes = sanitizeReleaseNotes(body),
             downloadUrl = apkAsset.browser_download_url.trim(),
             assetName = apkAsset.name.trim(),
             assetSizeBytes = apkAsset.size,

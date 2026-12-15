@@ -25,6 +25,7 @@ import com.example.hifa.franco.calegari.core.sync.SyncChunkExecutor
 import com.example.hifa.franco.calegari.core.updater.AppUpdateManager
 import com.example.hifa.franco.calegari.core.updater.AppUpdateVersionHelper
 import com.example.hifa.franco.calegari.core.updater.GitHubReleaseAssetDto
+import com.example.hifa.franco.calegari.core.updater.GitHubReleaseDto
 import com.example.hifa.franco.calegari.data.model.*
 import com.example.hifa.franco.calegari.ui.components.formatMoney
 import com.example.hifa.franco.calegari.ui.screens.hub.Dice3DMath
@@ -1593,5 +1594,46 @@ class HifaCoreUnitTest {
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun appUpdateVersionHelper_sanitizesReleaseNotesAndKeepsHiddenOtaMetadata() {
+        val fakeSha = "a".repeat(64)
+        val rawBody = """
+            ### Novedades
+            - Nuevo módulo Juegos+ con dados 3D y físicas.
+            - Caché offline con prioridad para Economía y Productos.
+            - Firmado con el keystore configurado en GitHub Secrets.
+            - Incluye únicamente el APK instalable firmado (`HIfa-Couple-App-v1.1.7.apk`).
+
+            <!-- hifa-ota: versionCode=10107 minSupportedVersionCode=1 mandatory=false sha256=$fakeSha -->
+        """.trimIndent()
+
+        val release = GitHubReleaseDto(
+            tag_name = "v1.1.7",
+            name = "HIfa Couple App v1.1.7",
+            body = rawBody,
+            assets = listOf(
+                GitHubReleaseAssetDto(
+                    name = "HIfa-Couple-App-v1.1.7.apk",
+                    browser_download_url = "https://example.com/HIfa-Couple-App-v1.1.7.apk",
+                    size = 15_000_000L
+                )
+            )
+        )
+        val update = AppUpdateVersionHelper.toAvailableUpdate(
+            release = release,
+            currentVersionName = "1.1.6",
+            currentVersionCode = 10106
+        )
+        assertNotNull(update)
+        assertEquals(fakeSha, update?.sha256)
+        assertEquals(10107, update?.versionCode)
+        val notes = update?.releaseNotes.orEmpty()
+        assertTrue(notes.contains("Nuevo módulo Juegos+"))
+        assertTrue(notes.contains("Caché offline"))
+        assertFalse(notes.lowercase().contains("keystore"))
+        assertFalse(notes.lowercase().contains("apk"))
+        assertFalse(notes.contains("hifa-ota"))
     }
 }

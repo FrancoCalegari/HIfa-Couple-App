@@ -119,7 +119,6 @@ jobs:
           echo "HIFA_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
           echo "HIFA_KEY_ALIAS=${KEY_ALIAS_SECRET}" >> "$GITHUB_ENV"
           echo "HIFA_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
-          echo "SIGNING_NOTE=Firmado con el keystore configurado en GitHub Secrets." >> "$GITHUB_ENV"
 
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
@@ -150,30 +149,88 @@ jobs:
           echo "APK staged: ${APK_NAME} (${APK_SIZE_BYTES} bytes, sha256=${APK_SHA256})"
           ls -lh dist/
 
+      - name: Build user-facing changelog (features & fixes only)
+        env:
+          MANUAL_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          tag = os.environ["RELEASE_TAG"]
+          manual = os.environ.get("MANUAL_CHANGELOG", "").strip()
+          blocked = re.compile(r"\b(keystore|jks|apk|aab|mapping\.txt|github\s*secrets?|keytool|signing|firmad[oa])\b", re.I)
+
+          def clean_lines(text: str) -> list[str]:
+              out = []
+              for raw in text.splitlines():
+                  line = raw.strip()
+                  if not line or blocked.search(line):
+                      continue
+                  out.append(line)
+              return out
+
+          notes = ""
+          if manual:
+              filtered = clean_lines(manual)
+              if filtered:
+                  notes = "\n".join(filtered)
+
+          if not notes:
+              # Buscar commits de funciones y correcciones desde el tag anterior
+              tags_out = subprocess.run(
+                  ["git", "tag", "--sort=-v:refname"],
+                  capture_output=True, text=True
+              ).stdout.splitlines()
+              prev_tag = next((t for t in tags_out if t and t != tag), "")
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD~10..HEAD"
+              log_out = subprocess.run(
+                  ["git", "log", rev_range, "--no-merges", "--pretty=format:%s"],
+                  capture_output=True, text=True
+              ).stdout.splitlines()
+
+              items = []
+              for msg in log_out:
+                  m = msg.strip()
+                  if not m or blocked.search(m):
+                      continue
+                  if re.match(r"^(ci|chore|build)\b", m, re.I):
+                      continue
+                  cleaned = re.sub(r"^(feat|fix|perf|refactor|style)(\([^)]*\))?:\s*", "", m, flags=re.I)
+                  if cleaned:
+                      items.append(f"- {cleaned}")
+              if items:
+                  notes = "### Novedades y mejoras\n" + "\n".join(items)
+              else:
+                  notes = "### Novedades y mejoras\n- Nuevas mejoras de rendimiento, estabilidad y correcciones generales."
+
+          with open("dist/CHANGELOG.md", "w", encoding="utf-8") as f:
+              f.write(notes.strip() + "\n")
+
+          with open("dist/RELEASE_BODY.md", "w", encoding="utf-8") as f:
+              f.write(notes.strip() + "\n\n")
+              f.write(
+                  f"<!-- hifa-ota: versionCode={os.environ['HIFA_VERSION_CODE']} "
+                  f"minSupportedVersionCode={os.environ['RELEASE_MIN_SUPPORTED_CODE']} "
+                  f"mandatory={os.environ['RELEASE_MANDATORY']} "
+                  f"sha256={os.environ['APK_SHA256']} -->\n"
+              )
+
+          print("Generated changelog:\n" + notes)
+          PY
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: HIfa Couple App ${{ env.RELEASE_TAG }}
-          body: |
-            Release automática de **HIfa Couple App** (`${{ env.RELEASE_TAG }}`).
-
-            ${{ inputs.changelog }}
-
-            - ${{ env.SIGNING_NOTE }}
-            - Incluye únicamente el APK instalable firmado (`${{ env.APK_FILE_NAME }}`).
-            - `versionCode: ${{ env.HIFA_VERSION_CODE }}`
-            - `minSupportedVersionCode: ${{ env.RELEASE_MIN_SUPPORTED_CODE }}`
-            - `mandatory: ${{ env.RELEASE_MANDATORY }}`
-            - `sha256: ${{ env.APK_SHA256 }}`
+          body_path: dist/RELEASE_BODY.md
           prerelease: ${{ inputs.prerelease || false }}
-          generate_release_notes: true
+          generate_release_notes: false
           files: dist/*.apk
 
       - name: Notify Hifa Backend OTA endpoint (if MOBILE_RELEASE_TOKEN is set)
         env:
           MOBILE_RELEASE_TOKEN: ${{ secrets.MOBILE_RELEASE_TOKEN }}
-          CHANGELOG_TEXT: ${{ inputs.changelog }}
         run: |
           if [ -z "$MOBILE_RELEASE_TOKEN" ]; then
             echo "MOBILE_RELEASE_TOKEN no configurado; omitiendo publicación directa al backend (la app igual detectará la release vía GitHub Releases)."
@@ -181,7 +238,7 @@ jobs:
           fi
 
           APK_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_FILE_NAME}"
-          CHANGELOG_FINAL="${CHANGELOG_TEXT:-Versión ${RELEASE_TAG} de HIfa Couple App publicada automáticamente desde GitHub Actions.}"
+          CHANGELOG_FINAL="$(cat dist/CHANGELOG.md)"
           PAYLOAD="$(jq -n \
             --arg channel "$RELEASE_CHANNEL" \
             --arg versionName "$HIFA_VERSION_NAME" \
