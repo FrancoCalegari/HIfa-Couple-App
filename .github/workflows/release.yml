@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag de la release (ej. v1.2.0)'
+        description: 'Tag de la release (ej. v1.1.7)'
         required: true
-        default: 'v1.2.0'
+        default: 'v1.1.7'
         type: string
       prerelease:
         description: 'Marcar como pre-release (canal beta)'
