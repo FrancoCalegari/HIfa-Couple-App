@@ -32,10 +32,13 @@ fun EconomyScreen(
     repo: HifaRepository,
     user: UserDto,
     partner: UserDto?,
-    currency: String
+    currency: String,
+    syncRevision: Long = 0L
 ) {
-    var data by remember { mutableStateOf<EconomyResponse?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialCached = remember { repo.getCachedEconomy() }
+    var data by remember { mutableStateOf(initialCached?.data) }
+    var isLoading by remember { mutableStateOf(initialCached == null) }
+    var isFromCache by remember { mutableStateOf(initialCached != null) }
     var error by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -53,11 +56,14 @@ fun EconomyScreen(
 
     val scope = rememberCoroutineScope()
 
-    suspend fun load() {
-        isLoading = true
+    suspend fun load(forceNetwork: Boolean = false) {
+        if (data == null) isLoading = true
         error = null
-        when (val res = repo.getEconomy()) {
-            is ApiResult.Success -> data = res.data
+        when (val res = repo.getEconomy(forceNetwork = forceNetwork)) {
+            is ApiResult.Success -> {
+                data = res.data
+                isFromCache = res.fromCache
+            }
             is ApiResult.Error -> error = res.message
         }
         isLoading = false
@@ -65,12 +71,33 @@ fun EconomyScreen(
 
     LaunchedEffect(Unit) { load() }
 
+    LaunchedEffect(syncRevision) {
+        if (syncRevision > 0L) {
+            repo.getCachedEconomy()?.data?.let { cached ->
+                data = cached
+                isFromCache = !repo.isOnlineNow()
+                isLoading = false
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Economía Compartida", fontWeight = FontWeight.Bold) },
+                title = {
+                    Column {
+                        Text("Economía Compartida", fontWeight = FontWeight.Bold)
+                        if (isFromCache && !repo.isOnlineNow()) {
+                            Text(
+                                "Modo sin conexión · Caché local",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(onClick = { scope.launch { load() } }) {
+                    IconButton(onClick = { scope.launch { load(forceNetwork = true) } }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar")
                     }
                 }

@@ -1,5 +1,12 @@
 package com.example.hifa.franco.calegari
 
+import com.example.hifa.franco.calegari.core.cache.HifaCacheKeys
+import com.example.hifa.franco.calegari.core.cache.OfflineCacheStore
+import com.example.hifa.franco.calegari.core.diagnostics.BugReportCategory
+import com.example.hifa.franco.calegari.core.diagnostics.BugReportEmailHelper
+import com.example.hifa.franco.calegari.core.diagnostics.DiagnosticBuffer
+import com.example.hifa.franco.calegari.core.diagnostics.DiagnosticLevel
+import com.example.hifa.franco.calegari.core.network.ConnectivityObserver
 import com.example.hifa.franco.calegari.core.network.MediaResolver
 import com.example.hifa.franco.calegari.core.notifications.CalendarReminderScheduler
 import com.example.hifa.franco.calegari.core.scanner.LocalReceiptParser
@@ -11,14 +18,28 @@ import com.example.hifa.franco.calegari.core.scanner.ReceiptScanHelper
 import com.example.hifa.franco.calegari.core.scanner.ReceiptSocOptimizer
 import com.example.hifa.franco.calegari.core.scanner.SocHardwareProfile
 import com.example.hifa.franco.calegari.core.scanner.SocVendor
+import com.example.hifa.franco.calegari.core.sync.ChunkExecutionReport
+import com.example.hifa.franco.calegari.core.sync.ChunkedSyncManager
+import com.example.hifa.franco.calegari.core.sync.SyncChunk
+import com.example.hifa.franco.calegari.core.sync.SyncChunkExecutor
+import com.example.hifa.franco.calegari.core.updater.AppUpdateManager
 import com.example.hifa.franco.calegari.core.updater.AppUpdateVersionHelper
 import com.example.hifa.franco.calegari.core.updater.GitHubReleaseAssetDto
 import com.example.hifa.franco.calegari.data.model.*
 import com.example.hifa.franco.calegari.ui.components.formatMoney
+import com.example.hifa.franco.calegari.ui.screens.hub.Dice3DMath
 import com.example.hifa.franco.calegari.widget.WidgetSnapshotHelpers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 
 class HifaCoreUnitTest {
@@ -1195,5 +1216,382 @@ class HifaCoreUnitTest {
         assertEquals("18.5 MB", AppUpdateVersionHelper.formatBytes(update?.assetSizeBytes ?: 0L))
 
         assertNull(AppUpdateVersionHelper.parseSingleRelease(releaseJson, currentVersionName = "1.1.0"))
+    }
+
+    @Test
+    fun appUpdateVersionHelper_parsesBackendVersionForceUpdateAndSha256() {
+        val sampleSha = "a".repeat(64)
+        val backendJson = """
+            {
+              "ok": true,
+              "channel": "stable",
+              "updateAvailable": true,
+              "forceUpdate": false,
+              "repositoryUrl": "https://github.com/FrancoCalegari/HIfa-Couple-App",
+              "downloadEndpoint": "https://hifa-proyecto.vercel.app/api/v1/mobile/releases/latest/download",
+              "latest": {
+                "versionCode": 10200,
+                "versionName": "1.2.0",
+                "minSupportedVersionCode": 10106,
+                "mandatory": false,
+                "changelog": "- Dado del Kamasutra\n- OTA con verificación SHA-256",
+                "apkUrl": "https://github.com/FrancoCalegari/HIfa-Couple-App/releases/download/v1.2.0/HIfa-Couple-App-v1.2.0.apk",
+                "fileName": "HIfa-Couple-App-v1.2.0.apk",
+                "sha256": "${sampleSha.uppercase()}",
+                "sizeBytes": 21500000,
+                "publishedAt": "2026-12-14T12:00:00Z",
+                "source": "github_release"
+              }
+            }
+        """.trimIndent()
+
+        // Client older than minSupportedVersionCode -> forceUpdate must become true
+        val forcedOutcome = AppUpdateVersionHelper.parseBackendVersionResponse(
+            rawJson = backendJson,
+            currentVersionName = "1.1.5",
+            currentVersionCode = 10105
+        )
+        assertNotNull(forcedOutcome?.update)
+        assertEquals("v1.2.0", forcedOutcome?.update?.tagName)
+        assertEquals(sampleSha, forcedOutcome?.update?.sha256)
+        assertTrue(forcedOutcome?.update?.forceUpdate == true)
+
+        // Client at minSupportedVersionCode -> optional update
+        val optionalOutcome = AppUpdateVersionHelper.parseBackendVersionResponse(
+            rawJson = backendJson,
+            currentVersionName = "1.1.6",
+            currentVersionCode = 10106
+        )
+        assertNotNull(optionalOutcome?.update)
+        assertFalse(optionalOutcome?.update?.forceUpdate == true)
+
+        // Client already on 1.2.0 -> no update
+        val upToDate = AppUpdateVersionHelper.parseBackendVersionResponse(
+            rawJson = backendJson,
+            currentVersionName = "1.2.0",
+            currentVersionCode = 10200
+        )
+        assertNotNull(upToDate)
+        assertNull(upToDate?.update)
+        assertEquals("1.2.0", upToDate?.latestKnownVersionName)
+
+        // Extract SHA-256 from release body
+        assertEquals(
+            sampleSha,
+            AppUpdateVersionHelper.extractSha256FromText("Notas\nSHA-256: `${sampleSha.uppercase()}`\n")
+        )
+
+        // Verify real SHA-256 file hashing matches NIST FIPS 180-4 test vector for "abc"
+        val tmp = File.createTempFile("hifa-sha-test", ".bin")
+        try {
+            tmp.writeBytes("abc".toByteArray(Charsets.UTF_8))
+            val computed = AppUpdateManager.computeFileSha256(tmp)
+            assertEquals(64, computed.length)
+            assertEquals(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                computed
+            )
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun kamasutraModels_deserializeGameAndRollPayloads() {
+        val gamePayloadJson = """
+            {
+              "ok": true,
+              "rarities": [
+                { "key": "common", "label": "Común", "order": 1, "color": "#94a3b8" },
+                { "key": "legendary", "label": "Legendario", "order": 4, "color": "#f59e0b" }
+              ],
+              "diceTables": {
+                "oneDie": {
+                  "1": { "common": 78, "rare": 18, "epic": 4, "legendary": 0 },
+                  "6": { "common": 6, "rare": 24, "epic": 40, "legendary": 30 }
+                },
+                "twoDice": {
+                  "12": { "common": 0, "rare": 10, "epic": 35, "legendary": 55 }
+                }
+              },
+              "collectionStats": {
+                "totalPoses": 20,
+                "unlockedCount": 4,
+                "completedPosesCount": 2,
+                "favoritePosesCount": 1,
+                "totalRolls": 7
+              },
+              "poses": [
+                {
+                  "key": "yab_yum",
+                  "name": "Yab Yum",
+                  "sanskritName": "Unión Tántrica",
+                  "rarity": "legendary",
+                  "rating": 9.8,
+                  "durationMin": 15,
+                  "durationMax": 30,
+                  "durationMinutes": 20,
+                  "durationLabel": "15 – 30 min",
+                  "difficulty": "Tántrica",
+                  "vibe": "Conexión profunda",
+                  "summary": "Abrazo tántrico sentado.",
+                  "instructions": "Sentarse frente a frente.",
+                  "rarityLabel": "Legendario",
+                  "rarityColor": "#f59e0b",
+                  "unlocked": true,
+                  "timesRolled": 2,
+                  "isFavorite": true,
+                  "completedCount": 1,
+                  "lastRolledAt": "2026-12-14T11:00:00Z"
+                }
+              ],
+              "rolls": [
+                {
+                  "id": 42,
+                  "coupleId": 1,
+                  "userId": 2,
+                  "rolledByName": "Franco",
+                  "gameType": "kamasutra_dice",
+                  "diceCount": 2,
+                  "diceValues": [6, 6],
+                  "diceValue": 12,
+                  "rarity": "legendary",
+                  "rarityLabel": "Legendario",
+                  "poseKey": "yab_yum",
+                  "poseName": "Yab Yum",
+                  "durationMinutes": 20,
+                  "liked": true,
+                  "completed": false,
+                  "createdAt": "2026-12-14T11:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = json.decodeFromString<KamasutraGamesResponse>(gamePayloadJson)
+        assertTrue(parsed.ok)
+        assertEquals(20, parsed.collectionStats.totalPoses)
+        assertEquals(4, parsed.collectionStats.unlockedCount)
+        assertEquals(55, parsed.diceTables.twoDice["12"]?.legendary)
+        assertEquals("yab_yum", parsed.poses.first().key)
+        assertEquals(listOf(6, 6), parsed.rolls.first().diceValues)
+        assertTrue(parsed.rolls.first().liked)
+
+        val manifestJson = """
+            {
+              "app": "HIFA",
+              "api_version": "1",
+              "latest_android_version": "1.2.0",
+              "latest_android_version_code": 10200,
+              "min_supported_android_version": "1.1.0",
+              "min_supported_android_version_code": 10100,
+              "appUpdate": {
+                "latestVersionEndpoint": "/api/v1/mobile/version",
+                "latest": {
+                  "versionCode": 10200,
+                  "versionName": "1.2.0",
+                  "mandatory": false
+                }
+              }
+            }
+        """.trimIndent()
+        val manifest = json.decodeFromString<MobileManifestResponse>(manifestJson)
+        assertEquals("1.2.0", manifest.latest_android_version)
+        assertEquals(10200, manifest.appUpdate?.latest?.versionCode)
+    }
+
+    @Test
+    fun dice3DMath_alwaysOrientsWinningFaceStraightToFront() {
+        for (face in 1..6) {
+            val (pitch, yaw) = Dice3DMath.targetAnglesForFace(face)
+
+            // En reposo (ambos dados, izq y der)
+            assertEquals(
+                "Cara $face debe quedar al frente (dado izq)",
+                face,
+                Dice3DMath.frontFaceValueForAngles(pitch, yaw, 0f, Dice3DMath.REST_VIEW_PITCH_DEG, Dice3DMath.REST_VIEW_YAW_DEG)
+            )
+            assertEquals(
+                "Cara $face debe quedar al frente (dado der)",
+                face,
+                Dice3DMath.frontFaceValueForAngles(pitch, yaw, 0f, Dice3DMath.REST_VIEW_PITCH_DEG, -Dice3DMath.REST_VIEW_YAW_DEG)
+            )
+
+            // Tras múltiples giros en sentido positivo y negativo
+            val landedPitchPos = Dice3DMath.nextDirectionalAngle(currentDeg = 742f, targetBaseDeg = pitch, directionSign = 1f)
+            val landedYawNeg = Dice3DMath.nextDirectionalAngle(currentDeg = -915f, targetBaseDeg = yaw, directionSign = -1f)
+            val landedRollPos = Dice3DMath.nextDirectionalAngle(currentDeg = 510f, targetBaseDeg = 0f, directionSign = 1f, minExtraTurns = 0)
+            assertTrue(landedPitchPos > 742f)
+            assertTrue(landedYawNeg < -915f)
+            assertEquals(
+                "Cara $face debe quedar al frente tras aterrizaje físico",
+                face,
+                Dice3DMath.frontFaceValueForAngles(landedPitchPos, landedYawNeg, landedRollPos)
+            )
+        }
+    }
+
+    @Test
+    fun offlineCacheStore_persistsAcrossInstancesAndHandlesCorruption() {
+        val tempDir = Files.createTempDirectory("hifa_cache_test").toFile()
+        try {
+            val store1 = OfflineCacheStore(tempDir)
+            val sampleEconomy = EconomyResponse(
+                wallets = listOf(WalletDto(id = 1, name = "Mercado Pago", type = "virtual", balance = 45000.0)),
+                transactions = emptyList(),
+                recurringServices = emptyList()
+            )
+            store1.put(HifaCacheKeys.ECONOMY, EconomyResponse.serializer(), sampleEconomy, nowEpochMs = 1_700_000_000_000L)
+
+            val summary1 = store1.getSummary()
+            assertEquals(1, summary1.entryCount)
+            assertTrue(summary1.totalBytes > 0L)
+
+            // Reabrir desde disco en una instancia limpia (simula reinicio de app sin internet)
+            val store2 = OfflineCacheStore(tempDir)
+            val restored = store2.get(HifaCacheKeys.ECONOMY, EconomyResponse.serializer())
+            assertNotNull(restored)
+            assertEquals(1_700_000_000_000L, restored?.savedAtEpochMs)
+            assertEquals("Mercado Pago", restored?.data?.wallets?.firstOrNull()?.name)
+            assertEquals(45000.0, restored?.data?.wallets?.firstOrNull()?.balance ?: 0.0, 0.01)
+
+            // Tolerancia a archivo corrupto
+            File(tempDir, "${HifaCacheKeys.sanitize(HifaCacheKeys.PRODUCTS_DEFAULT)}.json").writeText("{corrupt_json")
+            assertNull(store2.get(HifaCacheKeys.PRODUCTS_DEFAULT, ProductsResponse.serializer()))
+
+            // Claves determinísticas
+            assertEquals(HifaCacheKeys.PRODUCTS_DEFAULT, HifaCacheKeys.products(null, "", "  "))
+            assertEquals(
+                HifaCacheKeys.GLOBAL_ECONOMY_DEFAULT,
+                HifaCacheKeys.globalEconomy(null, null, null, "recent", 40, 0)
+            )
+
+            store2.clearAll()
+            assertEquals(0, store2.getSummary().entryCount)
+            assertNull(store2.get(HifaCacheKeys.ECONOMY, EconomyResponse.serializer()))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chunkedSyncManager_prioritizesEconomyAndProductsFirstAndSyncsOnReconnect() = runBlocking {
+        val onlineFlow = MutableStateFlow(false)
+        val reconnectFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+        val fakeConnectivity = object : ConnectivityObserver {
+            override val isOnline: StateFlow<Boolean> = onlineFlow
+            override val reconnectedEvents: SharedFlow<Unit> = reconnectFlow
+            override fun isCurrentlyOnline(): Boolean = onlineFlow.value
+        }
+
+        val executedOrder = mutableListOf<SyncChunk>()
+        val fakeExecutor = object : SyncChunkExecutor {
+            override fun canSync(): Boolean = true
+            override suspend fun syncChunk(chunk: SyncChunk): ChunkExecutionReport {
+                executedOrder.add(chunk)
+                return ChunkExecutionReport(chunk = chunk, succeeded = 3, failed = 0)
+            }
+        }
+
+        val manager = ChunkedSyncManager(
+            connectivityObserver = fakeConnectivity,
+            executor = fakeExecutor,
+            dispatcher = Dispatchers.Unconfined
+        )
+
+        // Sin conexión no debe ejecutar ningún chunk
+        val offlineResult = manager.syncNow("Prueba sin red")
+        assertFalse(offlineResult)
+        assertTrue(executedOrder.isEmpty())
+
+        // Al volver internet, debe disparar sincronización en orden estricto de prioridad
+        onlineFlow.value = true
+        val onlineResult = manager.syncNow("Conexión restablecida")
+        assertTrue(onlineResult)
+        assertEquals(
+            listOf(
+                SyncChunk.ECONOMY_AND_PRODUCTS,
+                SyncChunk.CORE_APP,
+                SyncChunk.SECONDARY_HUB
+            ),
+            executedOrder
+        )
+        assertTrue(manager.state.value.economyProductsRevision >= 1L)
+        assertEquals(3L, manager.state.value.syncRevision)
+        assertNotNull(manager.state.value.lastEconomyProductsSyncAtMs)
+
+        // Evento de reconexión automático también respeta el orden Economía y Productos primero
+        executedOrder.clear()
+        reconnectFlow.tryEmit(Unit)
+        assertEquals(
+            listOf(
+                SyncChunk.ECONOMY_AND_PRODUCTS,
+                SyncChunk.CORE_APP,
+                SyncChunk.SECONDARY_HUB
+            ),
+            executedOrder
+        )
+    }
+
+    @Test
+    fun bugReportEmailHelper_targetsFrancoEmailAndFormatsMailtoUri() {
+        assertEquals("francocalegari55@gmail.com", BugReportEmailHelper.BUG_REPORT_EMAIL)
+
+        val subject = BugReportEmailHelper.buildSubject(
+            category = BugReportCategory.BUG,
+            area = "Economía",
+            title = "Error al guardar gasto"
+        )
+        assertEquals("[Hifa] [Bug] Economía - Error al guardar gasto", subject)
+
+        val body = BugReportEmailHelper.buildBody(
+            category = BugReportCategory.BUG,
+            area = "Economía",
+            title = "Error al guardar gasto",
+            description = "Al perder internet el monto no se refrescó.",
+            stepsToReproduce = "1. Abrir Economía\n2. Desactivar Wi-Fi",
+            reporterName = "Franco Calegari",
+            reporterEmail = "user@test.com",
+            diagnosticBlock = "--- Diagnóstico técnico Hifa ---\nApp: v1.0.5"
+        )
+        assertTrue(body.contains("Tipo: Reportar error"))
+        assertTrue(body.contains("Sección: Economía"))
+        assertTrue(body.contains("Franco Calegari (user@test.com)"))
+        assertTrue(body.contains("Pasos para reproducirlo:"))
+        assertTrue(body.contains("--- Diagnóstico técnico Hifa ---"))
+
+        val mailto = BugReportEmailHelper.buildMailtoUriString(subject = subject, body = body)
+        assertTrue(mailto.startsWith("mailto:francocalegari55@gmail.com?subject="))
+        assertTrue(mailto.contains("&body="))
+        // Asegura %20 en lugar de '+' para compatibilidad con Gmail/Outlook
+        assertFalse(mailto.contains("+"))
+    }
+
+    @Test
+    fun diagnosticBuffer_capsEntriesPersistsAndCountsErrors() {
+        val tempFile = Files.createTempFile("hifa_diag_test", ".log").toFile()
+        try {
+            val buffer = DiagnosticBuffer(maxEntries = 3, logFile = tempFile)
+            buffer.record(DiagnosticLevel.INFO, "SYNC", "Inicio sync", timestampMs = 1000L)
+            buffer.record(DiagnosticLevel.ERROR, "API:economy", "Timeout 504", httpCode = 504, timestampMs = 2000L)
+            buffer.record(DiagnosticLevel.ERROR, "NET:products", "UnknownHostException", timestampMs = 3000L)
+            buffer.record(DiagnosticLevel.INFO, "SYNC", "Reconexión ok", timestampMs = 4000L)
+
+            val recent = buffer.getRecent(limit = 10)
+            assertEquals(3, recent.size)
+            assertEquals("Reconexión ok", recent.first().message)
+            assertEquals(2, buffer.countErrors())
+
+            // Recargar desde disco
+            val reloaded = DiagnosticBuffer(maxEntries = 3, logFile = tempFile)
+            assertEquals(3, reloaded.getRecent(limit = 10).size)
+            assertEquals(2, reloaded.countErrors())
+
+            reloaded.clear()
+            assertEquals(0, reloaded.countErrors())
+            assertTrue(reloaded.getRecent(limit = 10).isEmpty())
+        } finally {
+            tempFile.delete()
+        }
     }
 }

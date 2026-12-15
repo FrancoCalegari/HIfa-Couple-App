@@ -42,6 +42,7 @@ private val hubTools = listOf(
     HubToolItem("notitas", "Notitas y Notas", "Dibujo en vivo y notas", Icons.Rounded.Draw, HifaBrandLight),
     HubToolItem("plans", "Planes y Citas", "IA, azar y journaling", Icons.Rounded.AutoAwesome, HifaWarning),
     HubToolItem("roulettes", "Ruletas", "Gira y decide juntos", Icons.Rounded.Casino, HifaLogoTeal),
+    HubToolItem("kamasutra", "Juegos+", "Dados 3D, poses y colección", Icons.Rounded.Whatshot, HifaBrandLight),
     HubToolItem("cravings", "Antojos", "Lista y sugerencias", Icons.Rounded.CardGiftcard, HifaBrandDark),
     HubToolItem("goals", "Metas y Proyectos", "Ahorro, rutina y tiempo", Icons.Rounded.TrackChanges, HifaLogoBlue),
     HubToolItem("capsules", "Cápsula del Tiempo", "Cartas para el futuro", Icons.Rounded.HourglassBottom, HifaLogoTeal),
@@ -85,7 +86,7 @@ fun NosotrosHubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(padding)
         ) {
-            items(hubTools, key = { it.route }) { item ->
+            items(hubTools, key = { it.route }, contentType = { "hub_tool_card" }) { item ->
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier

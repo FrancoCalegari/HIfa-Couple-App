@@ -24,6 +24,41 @@ data class GitHubReleaseDto(
     val assets: List<GitHubReleaseAssetDto> = emptyList()
 )
 
+@Serializable
+data class BackendMobileReleaseDto(
+    val id: Int = 0,
+    val platform: String = "android",
+    val channel: String = "stable",
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val minSupportedVersionCode: Int = 1,
+    val mandatory: Boolean = false,
+    val apkUrl: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val changelog: String = "",
+    val source: String = "",
+    val isActive: Boolean = true,
+    val downloadsCount: Int = 0,
+    val publishedAt: String = ""
+)
+
+@Serializable
+data class BackendMobileVersionResponse(
+    val ok: Boolean = false,
+    val packageName: String = "",
+    val repositoryUrl: String = "",
+    val githubRepo: String = "",
+    val channel: String = "stable",
+    val currentVersionCode: Int? = null,
+    val currentVersionName: String? = null,
+    val latest: BackendMobileReleaseDto? = null,
+    val updateAvailable: Boolean = false,
+    val forceUpdate: Boolean = false,
+    val downloadEndpoint: String = ""
+)
+
 data class AvailableAppUpdate(
     val tagName: String,
     val versionName: String,
@@ -33,7 +68,19 @@ data class AvailableAppUpdate(
     val assetName: String,
     val assetSizeBytes: Long,
     val htmlUrl: String,
-    val publishedAt: String
+    val publishedAt: String,
+    val versionCode: Int? = null,
+    val minSupportedVersionCode: Int = 1,
+    val mandatory: Boolean = false,
+    val forceUpdate: Boolean = false,
+    val sha256: String = "",
+    val source: String = "github"
+)
+
+data class BackendVersionParseOutcome(
+    val update: AvailableAppUpdate?,
+    val latestKnownVersionName: String?,
+    val minSupportedVersionCode: Int
 )
 
 object AppUpdateVersionHelper {
@@ -45,6 +92,11 @@ object AppUpdateVersionHelper {
 
     private val leadingPrefixRegex = Regex("""^[vV]+""")
     private val digitSegmentRegex = Regex("""^\d+""")
+    private val sha256HexRegex = Regex("""^[a-fA-F0-9]{64}$""")
+    private val sha256BodyRegex = Regex("""(?:sha256|sha-256)[*`]*\s*[:=]\s*[*`]*([a-fA-F0-9]{64})""", RegexOption.IGNORE_CASE)
+    private val minCodeBodyRegex = Regex("""(?:minSupportedVersionCode|min_supported_version_code)[*`]*\s*[:=#]\s*[*`]*(\d+)""", RegexOption.IGNORE_CASE)
+    private val mandatoryBodyRegex = Regex("""mandatory[*`]*\s*[:=]\s*[*`]*(true|1|si|sí)""", RegexOption.IGNORE_CASE)
+    private val versionCodeBodyRegex = Regex("""(?:versionCode|version_code)[*`]*\s*[:=#]\s*[*`]*(\d+)""", RegexOption.IGNORE_CASE)
 
     fun cleanVersionString(raw: String): String {
         return raw.trim()
@@ -62,6 +114,16 @@ object AppUpdateVersionHelper {
         }
     }
 
+    fun semverToVersionCode(raw: String): Int? {
+        val parts = normalizeVersionParts(raw)
+        if (parts.isEmpty()) return null
+        val major = parts.getOrElse(0) { 0 }
+        val minor = parts.getOrElse(1) { 0 }
+        val patch = parts.getOrElse(2) { 0 }
+        val code = major * 10000 + minor * 100 + patch
+        return code.takeIf { it > 0 }
+    }
+
     fun isNewerVersion(remoteVersionOrTag: String, currentVersionName: String): Boolean {
         val remoteParts = normalizeVersionParts(remoteVersionOrTag)
         val currentParts = normalizeVersionParts(currentVersionName)
@@ -74,6 +136,16 @@ object AppUpdateVersionHelper {
             if (remote < current) return false
         }
         return false
+    }
+
+    fun normalizeSha256(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return if (sha256HexRegex.matches(cleaned)) cleaned else ""
+    }
+
+    fun extractSha256FromText(text: String): String {
+        val match = sha256BodyRegex.find(text) ?: return ""
+        return normalizeSha256(match.groupValues.getOrNull(1))
     }
 
     fun pickApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
@@ -90,10 +162,88 @@ object AppUpdateVersionHelper {
         } ?: apkAssets.first()
     }
 
+    fun parseBackendVersionResponse(
+        rawJson: String,
+        currentVersionName: String,
+        currentVersionCode: Int
+    ): BackendVersionParseOutcome? {
+        val dto = runCatching {
+            json.decodeFromString<BackendMobileVersionResponse>(rawJson)
+        }.getOrNull() ?: return null
+        if (!dto.ok) return null
+
+        val latest = dto.latest ?: return BackendVersionParseOutcome(
+            update = null,
+            latestKnownVersionName = null,
+            minSupportedVersionCode = 1
+        )
+
+        val cleanRemoteName = cleanVersionString(latest.versionName).ifBlank { latest.versionName.trim() }
+        val tag = if (cleanRemoteName.startsWith("v", ignoreCase = true)) {
+            cleanRemoteName
+        } else {
+            "v$cleanRemoteName"
+        }
+        val downloadUrl = latest.apkUrl.trim().ifBlank { dto.downloadEndpoint.trim() }
+        if (downloadUrl.isBlank()) {
+            return BackendVersionParseOutcome(
+                update = null,
+                latestKnownVersionName = cleanRemoteName,
+                minSupportedVersionCode = latest.minSupportedVersionCode
+            )
+        }
+
+        // Consider update available if backend says so OR local version comparison detects a newer release
+        val isNewerByCode = latest.versionCode > 0 && currentVersionCode > 0 && latest.versionCode > currentVersionCode
+        val isNewerByName = isNewerVersion(cleanRemoteName, currentVersionName)
+        val shouldOffer = (dto.updateAvailable && (isNewerByCode || isNewerByName)) || isNewerByCode || isNewerByName
+
+        if (!shouldOffer) {
+            return BackendVersionParseOutcome(
+                update = null,
+                latestKnownVersionName = cleanRemoteName,
+                minSupportedVersionCode = latest.minSupportedVersionCode
+            )
+        }
+
+        val isForced = dto.forceUpdate ||
+            latest.mandatory ||
+            (currentVersionCode > 0 && latest.minSupportedVersionCode > currentVersionCode)
+
+        val repoUrl = dto.repositoryUrl.trim().trimEnd('/')
+        val htmlUrl = if (repoUrl.isNotBlank()) "$repoUrl/releases/tag/$tag" else ""
+
+        val update = AvailableAppUpdate(
+            tagName = tag,
+            versionName = cleanRemoteName,
+            title = "HIfa Couple App $tag",
+            releaseNotes = latest.changelog.trim(),
+            downloadUrl = downloadUrl,
+            assetName = latest.fileName.trim().ifBlank { "HIfa-Couple-App-$tag.apk" },
+            assetSizeBytes = latest.sizeBytes,
+            htmlUrl = htmlUrl,
+            publishedAt = latest.publishedAt.trim(),
+            versionCode = latest.versionCode.takeIf { it > 0 },
+            minSupportedVersionCode = latest.minSupportedVersionCode.coerceAtLeast(1),
+            mandatory = latest.mandatory,
+            forceUpdate = isForced,
+            sha256 = normalizeSha256(latest.sha256),
+            source = latest.source.trim().ifBlank { "backend" }
+        )
+
+        return BackendVersionParseOutcome(
+            update = update,
+            latestKnownVersionName = cleanRemoteName,
+            minSupportedVersionCode = latest.minSupportedVersionCode
+        )
+    }
+
     fun toAvailableUpdate(
         release: GitHubReleaseDto,
         currentVersionName: String,
-        allowPrerelease: Boolean = false
+        allowPrerelease: Boolean = false,
+        currentVersionCode: Int = 0,
+        minSupportedVersionCodeHint: Int = 1
     ): AvailableAppUpdate? {
         if (release.draft) return null
         if (release.prerelease && !allowPrerelease) return null
@@ -101,38 +251,71 @@ object AppUpdateVersionHelper {
         if (tag.isBlank() || !isNewerVersion(tag, currentVersionName)) return null
         val apkAsset = pickApkAsset(release.assets) ?: return null
         val cleanVersion = cleanVersionString(tag).ifBlank { tag }
+        val body = release.body.trim()
+        val sha256 = extractSha256FromText(body)
+        val parsedMinCode = minCodeBodyRegex.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: minSupportedVersionCodeHint
+        val parsedMandatory = mandatoryBodyRegex.containsMatchIn(body)
+        val parsedVersionCode = versionCodeBodyRegex.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: semverToVersionCode(cleanVersion)
+        val isForced = parsedMandatory || (currentVersionCode > 0 && parsedMinCode > currentVersionCode)
+
         return AvailableAppUpdate(
             tagName = tag,
             versionName = cleanVersion,
             title = release.name.trim().ifBlank { "HIfa Couple App $tag" },
-            releaseNotes = release.body.trim(),
+            releaseNotes = body,
             downloadUrl = apkAsset.browser_download_url.trim(),
             assetName = apkAsset.name.trim(),
             assetSizeBytes = apkAsset.size,
             htmlUrl = release.html_url.trim(),
-            publishedAt = release.published_at.trim()
+            publishedAt = release.published_at.trim(),
+            versionCode = parsedVersionCode,
+            minSupportedVersionCode = parsedMinCode.coerceAtLeast(1),
+            mandatory = parsedMandatory,
+            forceUpdate = isForced,
+            sha256 = sha256,
+            source = "github"
         )
     }
 
     fun parseSingleRelease(
         rawJson: String,
         currentVersionName: String,
-        allowPrerelease: Boolean = false
+        allowPrerelease: Boolean = false,
+        currentVersionCode: Int = 0,
+        minSupportedVersionCodeHint: Int = 1
     ): AvailableAppUpdate? {
         val dto = runCatching { json.decodeFromString<GitHubReleaseDto>(rawJson) }.getOrNull() ?: return null
-        return toAvailableUpdate(dto, currentVersionName, allowPrerelease)
+        return toAvailableUpdate(
+            release = dto,
+            currentVersionName = currentVersionName,
+            allowPrerelease = allowPrerelease,
+            currentVersionCode = currentVersionCode,
+            minSupportedVersionCodeHint = minSupportedVersionCodeHint
+        )
     }
 
     fun findLatestUpdateFromList(
         rawJson: String,
         currentVersionName: String,
-        allowPrerelease: Boolean = false
+        allowPrerelease: Boolean = false,
+        currentVersionCode: Int = 0,
+        minSupportedVersionCodeHint: Int = 1
     ): AvailableAppUpdate? {
         val releases = runCatching { json.decodeFromString<List<GitHubReleaseDto>>(rawJson) }.getOrNull()
             ?: return null
         return releases
             .asSequence()
-            .mapNotNull { toAvailableUpdate(it, currentVersionName, allowPrerelease) }
+            .mapNotNull {
+                toAvailableUpdate(
+                    release = it,
+                    currentVersionName = currentVersionName,
+                    allowPrerelease = allowPrerelease,
+                    currentVersionCode = currentVersionCode,
+                    minSupportedVersionCodeHint = minSupportedVersionCodeHint
+                )
+            }
             .maxWithOrNull { a, b ->
                 val aParts = normalizeVersionParts(a.tagName)
                 val bParts = normalizeVersionParts(b.tagName)

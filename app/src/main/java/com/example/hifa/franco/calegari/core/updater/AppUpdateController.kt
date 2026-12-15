@@ -77,11 +77,12 @@ class AppUpdateController(
                 }
             }
 
-            when (val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)) {
+            when (val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
                 is UpdateCheckResult.UpdateAvailable -> {
                     tokenStorage.setLastUpdateCheckMs(now)
                     val skippedTag = tokenStorage.getSkippedUpdateTag()
-                    val shouldOpenDialog = manual || forceDialog || skippedTag != res.update.tagName
+                    val isForced = res.update.forceUpdate
+                    val shouldOpenDialog = isForced || manual || forceDialog || skippedTag != res.update.tagName
                     _uiState.update { prev ->
                         val sameReadyApk = prev.downloadedApk?.takeIf {
                             it.exists() && prev.availableUpdate?.tagName == res.update.tagName
@@ -91,7 +92,11 @@ class AppUpdateController(
                             availableUpdate = res.update,
                             downloadedApk = sameReadyApk,
                             showDialog = shouldOpenDialog,
-                            statusMessage = "Nueva versión ${res.update.tagName} disponible.",
+                            statusMessage = if (isForced) {
+                                "Actualización obligatoria ${res.update.tagName} disponible."
+                            } else {
+                                "Nueva versión ${res.update.tagName} disponible."
+                            },
                             errorMessage = null
                         )
                     }
@@ -126,7 +131,7 @@ class AppUpdateController(
         val lastCheck = tokenStorage.getLastUpdateCheckMs()
         if (now - lastCheck < AUTO_CHECK_INTERVAL_MS) return
 
-        when (val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME)) {
+        when (val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
             is UpdateCheckResult.UpdateAvailable -> {
                 tokenStorage.setLastUpdateCheckMs(now)
                 val skippedTag = tokenStorage.getSkippedUpdateTag()
@@ -137,7 +142,7 @@ class AppUpdateController(
                         availableUpdate = res.update
                     )
                 }
-                if (skippedTag != res.update.tagName && lastNotifiedTag != res.update.tagName) {
+                if ((res.update.forceUpdate || skippedTag != res.update.tagName) && lastNotifiedTag != res.update.tagName) {
                     tokenStorage.setLastNotifiedUpdateTag(res.update.tagName)
                     NotificationHelper.showUpdateNotification(
                         context = appContext,
@@ -219,11 +224,14 @@ class AppUpdateController(
     }
 
     fun dismissDialog() {
+        if (_uiState.value.availableUpdate?.forceUpdate == true) return
         _uiState.update { it.copy(showDialog = false) }
     }
 
     fun skipCurrentUpdateVersion() {
-        val tag = _uiState.value.availableUpdate?.tagName ?: return
+        val current = _uiState.value.availableUpdate ?: return
+        if (current.forceUpdate) return
+        val tag = current.tagName
         scope.launch {
             tokenStorage.setSkippedUpdateTag(tag)
         }

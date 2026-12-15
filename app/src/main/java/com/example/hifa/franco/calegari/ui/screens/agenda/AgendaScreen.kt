@@ -40,16 +40,27 @@ fun AgendaScreen(
     user: UserDto,
     partner: UserDto?,
     currency: String,
-    debugMode: Boolean = false
+    debugMode: Boolean = false,
+    syncRevision: Long = 0L,
+    economyProductsRevision: Long = 0L
 ) {
     var subTab by remember { mutableIntStateOf(0) } // 0: Tareas, 1: Listas & Productos, 2: Calendario
     var listsSubTab by remember { mutableIntStateOf(0) } // 0: Mis Listas, 1: Productos, 2: Economía Global
-    var tasks by remember { mutableStateOf<List<TaskDto>>(emptyList()) }
-    var lists by remember { mutableStateOf<List<ShoppingListDto>>(emptyList()) }
-    var products by remember { mutableStateOf<List<ProductDto>>(emptyList()) }
+    val initialTasks = remember { repo.getCachedTasks()?.data?.tasks.orEmpty() }
+    val initialLists = remember { repo.getCachedLists()?.data?.lists.orEmpty() }
+    val initialProducts = remember { repo.getCachedProducts()?.data?.products.orEmpty() }
+    val initialEvents = remember { repo.getCachedCalendar()?.data?.events.orEmpty() }
+    val hasAnyCache = remember {
+        initialTasks.isNotEmpty() || initialLists.isNotEmpty() ||
+            initialProducts.isNotEmpty() || initialEvents.isNotEmpty()
+    }
+
+    var tasks by remember { mutableStateOf(initialTasks) }
+    var lists by remember { mutableStateOf(initialLists) }
+    var products by remember { mutableStateOf(initialProducts) }
     var productsVersion by remember { mutableIntStateOf(0) }
-    var events by remember { mutableStateOf<List<CalendarEventDto>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var events by remember { mutableStateOf(initialEvents) }
+    var isLoading by remember { mutableStateOf(!hasAnyCache) }
     var tasksError by remember { mutableStateOf<String?>(null) }
     var listsError by remember { mutableStateOf<String?>(null) }
     var productsError by remember { mutableStateOf<String?>(null) }
@@ -81,23 +92,12 @@ fun AgendaScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    suspend fun loadAll() {
-        isLoading = true
-        when (val tRes = repo.getTasks()) {
-            is ApiResult.Success -> {
-                tasks = tRes.data.tasks
-                tasksError = null
-            }
-            is ApiResult.Error -> tasksError = tRes.message
+    suspend fun loadAll(forceNetwork: Boolean = false) {
+        if (!hasAnyCache && tasks.isEmpty() && lists.isEmpty() && products.isEmpty()) {
+            isLoading = true
         }
-        when (val lRes = repo.getLists()) {
-            is ApiResult.Success -> {
-                lists = lRes.data.lists
-                listsError = null
-            }
-            is ApiResult.Error -> listsError = lRes.message
-        }
-        when (val pRes = repo.getProducts()) {
+        // Prioridad 1: Productos y listas de compras primero
+        when (val pRes = repo.getProducts(forceNetwork = forceNetwork)) {
             is ApiResult.Success -> {
                 products = pRes.data.products
                 productsVersion++
@@ -115,7 +115,22 @@ fun AgendaScreen(
                 }
             }
         }
-        when (val cRes = repo.getCalendar()) {
+        when (val lRes = repo.getLists(forceNetwork = forceNetwork)) {
+            is ApiResult.Success -> {
+                lists = lRes.data.lists
+                listsError = null
+            }
+            is ApiResult.Error -> listsError = lRes.message
+        }
+        // Prioridad 2: Tareas y calendario después
+        when (val tRes = repo.getTasks(forceNetwork = forceNetwork)) {
+            is ApiResult.Success -> {
+                tasks = tRes.data.tasks
+                tasksError = null
+            }
+            is ApiResult.Error -> tasksError = tRes.message
+        }
+        when (val cRes = repo.getCalendar(forceNetwork = forceNetwork)) {
             is ApiResult.Success -> {
                 events = cRes.data.events
                 calendarError = null
@@ -132,6 +147,41 @@ fun AgendaScreen(
 
     LaunchedEffect(Unit) { loadAll() }
 
+    // Al finalizar Chunk 1 (Economía y Productos) tras reconexión, refrescar Productos y Listas al instante
+    LaunchedEffect(economyProductsRevision) {
+        if (economyProductsRevision > 0L) {
+            repo.getCachedProducts()?.data?.let {
+                products = it.products
+                productsVersion++
+                productsError = null
+            }
+            repo.getCachedLists()?.data?.let {
+                lists = it.lists
+                listsError = null
+            }
+            isLoading = false
+        }
+    }
+
+    // Al finalizar Chunk 2 (Inicio y Agenda), refrescar Tareas y Calendario desde caché actualizada
+    LaunchedEffect(syncRevision) {
+        if (syncRevision > 0L) {
+            repo.getCachedTasks()?.data?.let {
+                tasks = it.tasks
+                tasksError = null
+            }
+            repo.getCachedCalendar()?.data?.let {
+                events = it.events
+                calendarError = null
+                CalendarReminderScheduler.syncEvents(
+                    context = context,
+                    events = events,
+                    notificationsEnabled = user.notifications_enabled == 1
+                )
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -145,7 +195,7 @@ fun AgendaScreen(
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Escanear producto")
                         }
                     }
-                    IconButton(onClick = { scope.launch { loadAll() } }) {
+                    IconButton(onClick = { scope.launch { loadAll(forceNetwork = true) } }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar")
                     }
                 }

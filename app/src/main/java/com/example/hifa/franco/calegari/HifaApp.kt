@@ -1,12 +1,18 @@
 package com.example.hifa.franco.calegari
 
 import android.app.Application
-import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
-import com.example.hifa.franco.calegari.core.notifications.PartnerNotificationsScheduler
+import com.example.hifa.franco.calegari.core.cache.OfflineCacheStore
+import com.example.hifa.franco.calegari.core.diagnostics.HifaDiagnosticLog
+import com.example.hifa.franco.calegari.core.network.AndroidNetworkMonitor
 import com.example.hifa.franco.calegari.core.network.AuthInterceptor
+import com.example.hifa.franco.calegari.core.network.ConnectivityObserver
 import com.example.hifa.franco.calegari.core.network.HifaApiService
 import com.example.hifa.franco.calegari.core.network.UnauthorizedInterceptor
+import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
+import com.example.hifa.franco.calegari.core.notifications.PartnerNotificationsScheduler
 import com.example.hifa.franco.calegari.core.storage.TokenStorage
+import com.example.hifa.franco.calegari.core.sync.ChunkedSyncManager
+import com.example.hifa.franco.calegari.core.sync.RepositorySyncChunkExecutor
 import com.example.hifa.franco.calegari.core.updater.AppUpdateController
 import com.example.hifa.franco.calegari.data.repository.HifaRepository
 import kotlinx.serialization.json.Json
@@ -20,6 +26,8 @@ import java.util.concurrent.TimeUnit
 class AppContainer(application: Application) {
     val tokenStorage = TokenStorage(application)
     val unauthorizedInterceptor = UnauthorizedInterceptor()
+    val offlineCacheStore = OfflineCacheStore(application)
+    val networkMonitor: ConnectivityObserver = AndroidNetworkMonitor(application)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -58,7 +66,21 @@ class AppContainer(application: Application) {
     }
 
     val repository: HifaRepository by lazy {
-        HifaRepository(apiService, tokenStorage, application)
+        HifaRepository(
+            api = apiService,
+            tokenStorage = tokenStorage,
+            appContext = application,
+            cacheStore = offlineCacheStore,
+            connectivityObserver = networkMonitor
+        )
+    }
+
+    val chunkedSyncManager: ChunkedSyncManager by lazy {
+        ChunkedSyncManager(
+            connectivityObserver = networkMonitor,
+            executor = RepositorySyncChunkExecutor(repository),
+            onSyncEvent = { message -> HifaDiagnosticLog.recordInfo("SYNC", message) }
+        )
     }
 
     val appUpdateController: AppUpdateController by lazy {
@@ -72,6 +94,7 @@ class HifaApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        HifaDiagnosticLog.install(this)
         container = AppContainer(this)
         NotificationHelper.ensureChannels(this)
         if (!container.tokenStorage.getTokenSync().isNullOrBlank()) {

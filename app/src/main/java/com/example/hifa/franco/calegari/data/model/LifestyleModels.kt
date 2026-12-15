@@ -443,10 +443,45 @@ data class ReceiptOcrManifestDto(
     val supportsAiTextRefinement: Boolean = false
 )
 
+@Serializable
+data class MobileManifestReleaseDto(
+    val id: Int = 0,
+    val platform: String = "android",
+    val channel: String = "stable",
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val minSupportedVersionCode: Int = 1,
+    val mandatory: Boolean = false,
+    val apkUrl: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val changelog: String = "",
+    val source: String = "",
+    val publishedAt: String = ""
+)
+
+@Serializable
+data class MobileManifestAppUpdateDto(
+    val checkVersionPath: String = "/api/v1/mobile/version",
+    val downloadPath: String = "/api/v1/mobile/download",
+    val publishWebhookPath: String = "/api/v1/mobile/releases/publish",
+    val githubRepo: String = "",
+    val distributionStrategy: String = "",
+    val latest: MobileManifestReleaseDto? = null
+)
+
 // --- Discovery ---
 @Serializable
 data class MobileManifestResponse(
     val ok: Boolean = true,
     val schemaVersion: String = "",
+    val packageName: String = "",
+    val min_supported_android_version: String? = null,
+    val min_supported_android_version_code: Int = 1,
+    val latest_android_version: String? = null,
+    val latest_android_version_code: Int? = null,
+    val android_releases_api: String = "",
+    val appUpdate: MobileManifestAppUpdateDto? = null,
     val receiptOcr: ReceiptOcrManifestDto? = null
 )

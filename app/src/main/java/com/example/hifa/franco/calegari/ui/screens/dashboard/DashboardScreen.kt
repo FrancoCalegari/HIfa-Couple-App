@@ -35,19 +35,21 @@ fun DashboardScreen(
     unreadCount: Int,
     onMarkNotificationsRead: () -> Unit,
     onRefreshSession: () -> Unit,
-    onNavigateToTab: (String) -> Unit
+    onNavigateToTab: (String) -> Unit,
+    syncRevision: Long = 0L
 ) {
-    var dashboard by remember { mutableStateOf<DashboardResponse?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialCached = remember { repo.getCachedDashboard()?.data }
+    var dashboard by remember { mutableStateOf(initialCached) }
+    var isLoading by remember { mutableStateOf(initialCached == null) }
     var isRefreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showNotifSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun load(refresh: Boolean = false) {
-        if (refresh) isRefreshing = true else isLoading = true
+        if (refresh) isRefreshing = true else if (dashboard == null) isLoading = true
         error = null
-        when (val res = repo.getDashboard()) {
+        when (val res = repo.getDashboard(forceNetwork = refresh)) {
             is ApiResult.Success -> dashboard = res.data
             is ApiResult.Error -> error = res.message
         }
@@ -56,6 +58,15 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(Unit) { load() }
+
+    LaunchedEffect(syncRevision) {
+        if (syncRevision > 0L) {
+            repo.getCachedDashboard()?.data?.let { cached ->
+                dashboard = cached
+                isLoading = false
+            }
+        }
+    }
 
     Scaffold(
         topBar = {

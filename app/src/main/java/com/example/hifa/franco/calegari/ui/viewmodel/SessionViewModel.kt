@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.hifa.franco.calegari.core.network.ApiResult
 import com.example.hifa.franco.calegari.core.network.UnauthorizedInterceptor
+import com.example.hifa.franco.calegari.core.sync.ChunkedSyncManager
 import com.example.hifa.franco.calegari.data.model.*
 import com.example.hifa.franco.calegari.data.repository.HifaRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,8 @@ data class SessionUiState(
 
 class SessionViewModel(
     private val repo: HifaRepository,
-    private val unauthorizedInterceptor: UnauthorizedInterceptor
+    private val unauthorizedInterceptor: UnauthorizedInterceptor,
+    private val chunkedSyncManager: ChunkedSyncManager? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SessionUiState())
@@ -79,6 +81,20 @@ class SessionViewModel(
                 }
             }
         }
+        // Al completarse un chunk de sincronización, refrescar sesión en memoria desde caché si cambió
+        chunkedSyncManager?.let { syncManager ->
+            viewModelScope.launch {
+                var lastSeenRevision = 0L
+                syncManager.state.collect { syncState ->
+                    if (syncState.syncRevision > lastSeenRevision && repo.hasToken()) {
+                        lastSeenRevision = syncState.syncRevision
+                        repo.getCachedMe()?.data?.let { cachedMe ->
+                            applyMe(cachedMe, triggerBackgroundSync = false)
+                        }
+                    }
+                }
+            }
+        }
         bootstrap()
     }
 
@@ -103,13 +119,21 @@ class SessionViewModel(
                 _uiState.update { it.copy(gate = AppGate.AUTH, isBusy = false) }
                 return@launch
             }
-            _uiState.update { it.copy(isBusy = true, error = null) }
+            // Pintado instantáneo desde caché local si existe (permite abrir la app rápido y sin internet)
+            val cachedMe = repo.getCachedMe()?.data
+            if (cachedMe != null && _uiState.value.user == null) {
+                applyMe(cachedMe, triggerBackgroundSync = false)
+            }
+
+            _uiState.update { it.copy(isBusy = cachedMe == null, error = null) }
             when (val res = repo.getMe()) {
-                is ApiResult.Success -> applyMe(res.data)
+                is ApiResult.Success -> applyMe(res.data, triggerBackgroundSync = !res.fromCache)
                 is ApiResult.Error -> {
                     if (res.code == 401) {
                         repo.clearSession()
                         _uiState.update { it.copy(gate = AppGate.AUTH, isBusy = false, error = null) }
+                    } else if (cachedMe != null) {
+                        _uiState.update { it.copy(isBusy = false) }
                     } else {
                         _uiState.update {
                             it.copy(
@@ -124,7 +148,7 @@ class SessionViewModel(
         }
     }
 
-    private fun applyMe(me: MeResponse) {
+    private fun applyMe(me: MeResponse, triggerBackgroundSync: Boolean = true) {
         val user = me.user
         val partner = me.partner
         val couple = me.couple
@@ -146,6 +170,9 @@ class SessionViewModel(
                 theme = user.theme,
                 currency = user.currency
             )
+        }
+        if (gate == AppGate.MAIN && triggerBackgroundSync) {
+            chunkedSyncManager?.triggerPrioritySync("Carga prioritaria al iniciar")
         }
     }
 
@@ -334,11 +361,12 @@ class SessionViewModel(
 
     class Factory(
         private val repo: HifaRepository,
-        private val unauthorizedInterceptor: UnauthorizedInterceptor
+        private val unauthorizedInterceptor: UnauthorizedInterceptor,
+        private val chunkedSyncManager: ChunkedSyncManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SessionViewModel(repo, unauthorizedInterceptor) as T
+            return SessionViewModel(repo, unauthorizedInterceptor, chunkedSyncManager) as T
         }
     }
 }

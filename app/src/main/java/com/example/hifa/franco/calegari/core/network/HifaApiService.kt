@@ -315,4 +315,20 @@ interface HifaApiService {
 
     @PUT("cycle/settings")
     suspend fun updateCycleCalibrationBanner(@Body request: CycleCalibrationBannerRequest): OkResponse
+
+    // Games: Kamasutra Dice
+    @GET("games/kamasutra")
+    suspend fun getKamasutraGame(): KamasutraGamesResponse
+
+    @POST("games/kamasutra/roll")
+    suspend fun rollKamasutraDice(@Body request: RollKamasutraRequest): RollKamasutraResponse
+
+    @PATCH("games/kamasutra/rolls/{id}")
+    suspend fun updateKamasutraRoll(
+        @Path("id") id: Int,
+        @Body request: UpdateKamasutraRollRequest
+    ): UpdateKamasutraRollResponse
+
+    @DELETE("games/kamasutra/rolls/{id}")
+    suspend fun deleteKamasutraRoll(@Path("id") id: Int): DeleteKamasutraRollResponse
 }

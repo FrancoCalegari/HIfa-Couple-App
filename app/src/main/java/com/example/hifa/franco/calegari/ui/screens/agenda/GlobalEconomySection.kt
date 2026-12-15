@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import com.example.hifa.franco.calegari.core.network.ApiResult
 import com.example.hifa.franco.calegari.core.scanner.ProductLabelParser
 import com.example.hifa.franco.calegari.data.model.GlobalEconomyProductDto
-import com.example.hifa.franco.calegari.data.model.GlobalEconomyResponse
 import com.example.hifa.franco.calegari.data.model.ShoppingListDto
 import com.example.hifa.franco.calegari.data.repository.HifaRepository
 import com.example.hifa.franco.calegari.ui.components.FullscreenImageDialog
@@ -54,8 +53,11 @@ fun GlobalEconomyTabContent(
     var offset by remember { mutableIntStateOf(0) }
     val pageSize = 40
 
-    var response by remember { mutableStateOf<GlobalEconomyResponse?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    val initialCached = remember {
+        repo.getCachedGlobalEconomy(limit = pageSize, offset = 0)?.data
+    }
+    var response by remember { mutableStateOf(initialCached) }
+    var isLoading by remember { mutableStateOf(initialCached == null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var addToListItem by remember { mutableStateOf<GlobalEconomyProductDto?>(null) }
@@ -68,7 +70,20 @@ fun GlobalEconomyTabContent(
     }
 
     LaunchedEffect(debouncedQuery, selectedCategory, selectedStore, selectedSort, offset, productsVersion, reloadNonce) {
-        isLoading = true
+        val cachedForQuery = repo.getCachedGlobalEconomy(
+            query = debouncedQuery,
+            category = selectedCategory,
+            store = selectedStore,
+            sort = selectedSort,
+            limit = pageSize,
+            offset = offset
+        )?.data
+        if (cachedForQuery != null) {
+            response = cachedForQuery
+            isLoading = false
+        } else {
+            isLoading = true
+        }
         when (
             val res = repo.getProductsGlobalEconomy(
                 query = debouncedQuery,
@@ -76,7 +91,8 @@ fun GlobalEconomyTabContent(
                 store = selectedStore,
                 sort = selectedSort,
                 limit = pageSize,
-                offset = offset
+                offset = offset,
+                forceNetwork = reloadNonce > 0
             )
         ) {
             is ApiResult.Success -> {

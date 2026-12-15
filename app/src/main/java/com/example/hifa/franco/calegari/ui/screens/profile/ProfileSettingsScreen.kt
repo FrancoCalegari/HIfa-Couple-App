@@ -24,8 +24,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.hifa.franco.calegari.BuildConfig
+import com.example.hifa.franco.calegari.core.diagnostics.BugReportEmailHelper
+import com.example.hifa.franco.calegari.core.diagnostics.HifaDiagnosticLog
 import com.example.hifa.franco.calegari.core.network.ApiResult
 import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
+import com.example.hifa.franco.calegari.core.sync.ChunkedSyncManager
+import com.example.hifa.franco.calegari.core.sync.ChunkedSyncState
 import com.example.hifa.franco.calegari.core.updater.AppUpdateController
 import com.example.hifa.franco.calegari.core.updater.AppUpdateStage
 import com.example.hifa.franco.calegari.core.updater.AppUpdateUiState
@@ -38,6 +42,9 @@ import com.example.hifa.franco.calegari.ui.components.HifaBadge
 import com.example.hifa.franco.calegari.ui.components.HifaErrorBanner
 import com.example.hifa.franco.calegari.ui.screens.onboarding.CoupleProfileScreen
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,6 +73,8 @@ fun ProfileSettingsScreen(
     debugMode: Boolean = false,
     onSetDebugMode: (Boolean) -> Unit = {},
     appUpdateController: AppUpdateController? = null,
+    chunkedSyncManager: ChunkedSyncManager? = null,
+    onOpenBugReport: () -> Unit = {},
     onRefresh: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -74,6 +83,12 @@ fun ProfileSettingsScreen(
     val scope = rememberCoroutineScope()
     val updateUiState by (appUpdateController?.uiState?.collectAsState()
         ?: remember { mutableStateOf(AppUpdateUiState()) })
+    val isOnline by (chunkedSyncManager?.isOnline?.collectAsState()
+        ?: remember { mutableStateOf(repo.isOnlineNow()) })
+    val syncState by (chunkedSyncManager?.state?.collectAsState()
+        ?: remember { mutableStateOf(ChunkedSyncState()) })
+    val cacheSummary by (repo.cacheSummaryFlow?.collectAsState()
+        ?: remember { mutableStateOf(repo.getCacheSummary()) })
 
     var firstName by remember(user) { mutableStateOf(user.first_name) }
     var lastName by remember(user) { mutableStateOf(user.last_name) }
@@ -86,7 +101,9 @@ fun ProfileSettingsScreen(
     var newPassword by remember { mutableStateOf("") }
     var pickedAvatar by remember { mutableStateOf<Uri?>(null) }
     var serverStatus by remember { mutableStateOf<String?>(null) }
+    var cacheNotice by remember { mutableStateOf<String?>(null) }
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.canPostNotifications(context)) }
+    val recentErrorCount = remember(syncState.syncRevision) { HifaDiagnosticLog.errorCount() }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -103,6 +120,9 @@ fun ProfileSettingsScreen(
             TopAppBar(
                 title = { Text("Perfil y Ajustes", fontWeight = FontWeight.Bold) },
                 actions = {
+                    IconButton(onClick = onOpenBugReport) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = "Reportar un error o sugerir mejora")
+                    }
                     IconButton(onClick = onLogout) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Cerrar sesión")
                     }
@@ -297,6 +317,124 @@ fun ProfileSettingsScreen(
 
                     Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Caché Offline y Sincronización",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                HifaBadge(text = if (isOnline) "En línea" else "Sin conexión")
+                            }
+
+                            val cacheKb = (cacheSummary.totalBytes / 1024L).coerceAtLeast(0L)
+                            val lastSyncLabel = remember(syncState.lastSuccessfulSyncAtMs, cacheSummary.lastSavedAtEpochMs) {
+                                val ts = syncState.lastSuccessfulSyncAtMs ?: cacheSummary.lastSavedAtEpochMs
+                                ts?.let { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(it)) }
+                                    ?: "Sin datos guardados todavía"
+                            }
+                            Text(
+                                "Datos guardados: ${cacheSummary.entryCount} módulos ($cacheKb KB) · Última actualización: $lastSyncLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Orden de carga: 1° Economía y Productos · 2° Inicio y Agenda · 3° Resto. Se actualiza automáticamente al volver internet.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (syncState.isSyncing) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        "Sincronizando: ${syncState.currentChunk?.label ?: "datos"}...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            cacheNotice?.let { msg ->
+                                Text(
+                                    msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!isOnline) {
+                                            cacheNotice = "Sin internet ahora. Se sincronizará automáticamente al reconectar."
+                                        } else {
+                                            cacheNotice = "Actualizando por prioridad (Economía y Productos primero)..."
+                                            chunkedSyncManager?.triggerPrioritySync("Sincronización manual")
+                                        }
+                                    },
+                                    enabled = !syncState.isSyncing && chunkedSyncManager != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sincronizar")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        repo.clearOfflineCache()
+                                        cacheNotice = "Caché local limpiada."
+                                    },
+                                    enabled = cacheSummary.entryCount > 0,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Limpiar caché")
+                                }
+                            }
+                        }
+                    }
+
+                    Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Bug Report y Feedback",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (recentErrorCount > 0) {
+                                    HifaBadge(text = "$recentErrorCount error(es)")
+                                }
+                            }
+                            Text(
+                                "¿Encontraste un fallo o tienes una idea de mejora? Envía un correo directo a ${BugReportEmailHelper.BUG_REPORT_EMAIL} con tu app de correo y el diagnóstico técnico opcional.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FilledTonalButton(
+                                onClick = onOpenBugReport,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.BugReport, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Reportar error o sugerir mejora")
+                            }
+                        }
+                    }
+
+                    Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
                             Text("Aplicación y Sesión", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                             Row(
@@ -335,7 +473,7 @@ fun ProfileSettingsScreen(
                             }
 
                             Text(
-                                "Versión instalada: v${BuildConfig.VERSION_NAME}",
+                                "Versión instalada: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -392,7 +530,14 @@ fun ProfileSettingsScreen(
                                     OutlinedButton(onClick = {
                                         scope.launch {
                                             serverStatus = when (val res = repo.getMobileManifest()) {
-                                                is ApiResult.Success -> "Conectado ✓ (Schema v${res.data.schemaVersion})"
+                                                is ApiResult.Success -> {
+                                                    val latest = res.data.latest_android_version?.takeIf { it.isNotBlank() }
+                                                    if (latest != null) {
+                                                        "Conectado ✓ (Schema v${res.data.schemaVersion} · Última: v$latest)"
+                                                    } else {
+                                                        "Conectado ✓ (Schema v${res.data.schemaVersion})"
+                                                    }
+                                                }
                                                 is ApiResult.Error -> "Error: ${res.message}"
                                             }
                                         }

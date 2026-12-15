@@ -36,6 +36,7 @@ import com.example.hifa.franco.calegari.core.notifications.CalendarReminderSched
 import com.example.hifa.franco.calegari.core.notifications.NotificationHelper
 import com.example.hifa.franco.calegari.core.notifications.PartnerNotificationsScheduler
 import com.example.hifa.franco.calegari.ui.components.AppUpdateDialog
+import com.example.hifa.franco.calegari.ui.components.ConnectivitySyncBanner
 import com.example.hifa.franco.calegari.ui.components.HifaLoadingBox
 import com.example.hifa.franco.calegari.ui.screens.agenda.AgendaScreen
 import com.example.hifa.franco.calegari.ui.screens.auth.AuthScreen
@@ -44,6 +45,7 @@ import com.example.hifa.franco.calegari.ui.screens.economy.EconomyScreen
 import com.example.hifa.franco.calegari.ui.screens.hub.*
 import com.example.hifa.franco.calegari.ui.screens.onboarding.CoupleLinkScreen
 import com.example.hifa.franco.calegari.ui.screens.onboarding.CoupleProfileScreen
+import com.example.hifa.franco.calegari.ui.screens.profile.BugReportScreen
 import com.example.hifa.franco.calegari.ui.screens.profile.ProfileSettingsScreen
 import com.example.hifa.franco.calegari.ui.theme.HifaTheme
 import com.example.hifa.franco.calegari.ui.viewmodel.AppGate
@@ -103,11 +105,14 @@ class MainActivity : ComponentActivity() {
             val sessionVm: SessionViewModel = viewModel(
                 factory = SessionViewModel.Factory(
                     app.container.repository,
-                    app.container.unauthorizedInterceptor
+                    app.container.unauthorizedInterceptor,
+                    app.container.chunkedSyncManager
                 )
             )
             val uiState by sessionVm.uiState.collectAsState()
             val updateState by app.container.appUpdateController.uiState.collectAsState()
+            val isOnline by app.container.chunkedSyncManager.isOnline.collectAsState()
+            val syncState by app.container.chunkedSyncManager.state.collectAsState()
             val incomingPairCode by deepLinkPairCode.collectAsState()
             val incomingShortcutRoute by shortcutTargetRoute.collectAsState()
             val requestOpenUpdate by openUpdatePrompt.collectAsState()
@@ -277,18 +282,25 @@ class MainActivity : ComponentActivity() {
                                 Scaffold(
                                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                     bottomBar = {
-                                        if (showBottomBar) {
-                                            NavigationBar {
-                                                mainTabs.forEach { tab ->
-                                                    val selected = currentDestination?.hierarchy?.any {
-                                                        it.route == tab.route
-                                                    } == true
-                                                    NavigationBarItem(
-                                                        selected = selected,
-                                                        onClick = { navigateTarget(tab.route) },
-                                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                                        label = { Text(tab.label, maxLines = 1) }
-                                                    )
+                                        androidx.compose.foundation.layout.Column {
+                                            ConnectivitySyncBanner(
+                                                isOnline = isOnline,
+                                                syncState = syncState,
+                                                hasBottomNavigationBar = showBottomBar
+                                            )
+                                            if (showBottomBar) {
+                                                NavigationBar {
+                                                    mainTabs.forEach { tab ->
+                                                        val selected = currentDestination?.hierarchy?.any {
+                                                            it.route == tab.route
+                                                        } == true
+                                                        NavigationBarItem(
+                                                            selected = selected,
+                                                            onClick = { navigateTarget(tab.route) },
+                                                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                                            label = { Text(tab.label, maxLines = 1) }
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -311,7 +323,8 @@ class MainActivity : ComponentActivity() {
                                                     unreadCount = uiState.unreadNotificationsCount,
                                                     onMarkNotificationsRead = sessionVm::markNotificationsRead,
                                                     onRefreshSession = sessionVm::bootstrap,
-                                                    onNavigateToTab = { route -> navigateTarget(route) }
+                                                    onNavigateToTab = { route -> navigateTarget(route) },
+                                                    syncRevision = syncState.syncRevision
                                                 )
                                             }
                                             composable("economy") {
@@ -319,7 +332,8 @@ class MainActivity : ComponentActivity() {
                                                     repo = app.container.repository,
                                                     user = user,
                                                     partner = uiState.partner,
-                                                    currency = uiState.currency
+                                                    currency = uiState.currency,
+                                                    syncRevision = syncState.economyProductsRevision
                                                 )
                                             }
                                             composable("agenda") {
@@ -328,7 +342,9 @@ class MainActivity : ComponentActivity() {
                                                     user = user,
                                                     partner = uiState.partner,
                                                     currency = uiState.currency,
-                                                    debugMode = uiState.debugMode
+                                                    debugMode = uiState.debugMode,
+                                                    syncRevision = syncState.syncRevision,
+                                                    economyProductsRevision = syncState.economyProductsRevision
                                                 )
                                             }
                                             composable("nosotros") {
@@ -367,8 +383,18 @@ class MainActivity : ComponentActivity() {
                                                     debugMode = uiState.debugMode,
                                                     onSetDebugMode = sessionVm::setDebugMode,
                                                     appUpdateController = app.container.appUpdateController,
+                                                    chunkedSyncManager = app.container.chunkedSyncManager,
+                                                    onOpenBugReport = { navigateTarget("bug_report") },
                                                     onRefresh = sessionVm::bootstrap,
                                                     onLogout = sessionVm::logout
+                                                )
+                                            }
+                                            composable("bug_report") {
+                                                BugReportScreen(
+                                                    repo = app.container.repository,
+                                                    user = user,
+                                                    chunkedSyncManager = app.container.chunkedSyncManager,
+                                                    onBack = { navController.popBackStack() }
                                                 )
                                             }
 
@@ -397,6 +423,12 @@ class MainActivity : ComponentActivity() {
                                             }
                                             composable("roulettes") {
                                                 RoulettesScreen(
+                                                    repo = app.container.repository,
+                                                    onBack = { navController.popBackStack() }
+                                                )
+                                            }
+                                            composable("kamasutra") {
+                                                KamasutraGameScreen(
                                                     repo = app.container.repository,
                                                     onBack = { navController.popBackStack() }
                                                 )

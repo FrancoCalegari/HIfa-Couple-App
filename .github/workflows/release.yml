@@ -7,15 +7,30 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag de la release (ej. v1.0.0)'
+        description: 'Tag de la release (ej. v1.2.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.2.0'
         type: string
       prerelease:
-        description: 'Marcar como pre-release'
+        description: 'Marcar como pre-release (canal beta)'
         required: false
         default: false
         type: boolean
+      mandatory:
+        description: 'Marcar actualización como obligatoria'
+        required: false
+        default: false
+        type: boolean
+      min_supported_version_code:
+        description: 'versionCode mínimo soportado (opcional, por defecto 1)'
+        required: false
+        default: '1'
+        type: string
+      changelog:
+        description: 'Resumen breve de cambios (opcional)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -48,8 +63,17 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag_name }}"
+            IS_PRERELEASE="${{ inputs.prerelease }}"
+            IS_MANDATORY="${{ inputs.mandatory }}"
+            MIN_CODE="${{ inputs.min_supported_version_code }}"
           else
             TAG="${{ github.ref_name }}"
+            IS_PRERELEASE="false"
+            IS_MANDATORY="false"
+            MIN_CODE="1"
+          fi
+          if ! [[ "$MIN_CODE" =~ ^[0-9]+$ ]] || [ "$MIN_CODE" -lt 1 ]; then
+            MIN_CODE="1"
           fi
           CLEAN_VER="${TAG#v}"
           CLEAN_VER="${CLEAN_VER#V}"
@@ -60,10 +84,17 @@ jobs:
           else
             VER_CODE="${{ github.run_number }}"
           fi
+          CHANNEL="stable"
+          if [ "$IS_PRERELEASE" = "true" ] || [[ "$CLEAN_VER" == *-* ]]; then
+            CHANNEL="beta"
+          fi
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
           echo "HIFA_VERSION_NAME=${CLEAN_VER}" >> "$GITHUB_ENV"
           echo "HIFA_VERSION_CODE=${VER_CODE}" >> "$GITHUB_ENV"
-          echo "Resolved tag=${TAG}, versionName=${CLEAN_VER}, versionCode=${VER_CODE}"
+          echo "RELEASE_CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
+          echo "RELEASE_MANDATORY=${IS_MANDATORY}" >> "$GITHUB_ENV"
+          echo "RELEASE_MIN_SUPPORTED_CODE=${MIN_CODE}" >> "$GITHUB_ENV"
+          echo "Resolved tag=${TAG}, versionName=${CLEAN_VER}, versionCode=${VER_CODE}, channel=${CHANNEL}"
 
       - name: Prepare Android signing keystore
         env:
@@ -96,7 +127,7 @@ jobs:
       - name: Build signed Release APK
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Stage release assets
+      - name: Stage release APK and compute SHA-256
         run: |
           mkdir -p dist
           if find app/build/outputs/apk/release -name '*-unsigned.apk' | grep -q .; then
@@ -109,7 +140,14 @@ jobs:
             exit 1
           fi
 
-          cp "$APK_SRC" "dist/HIfa-Couple-App-${RELEASE_TAG}.apk"
+          APK_NAME="HIfa-Couple-App-${RELEASE_TAG}.apk"
+          cp "$APK_SRC" "dist/${APK_NAME}"
+          APK_SHA256="$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')"
+          APK_SIZE_BYTES="$(stat -c%s "dist/${APK_NAME}")"
+          echo "APK_FILE_NAME=${APK_NAME}" >> "$GITHUB_ENV"
+          echo "APK_SHA256=${APK_SHA256}" >> "$GITHUB_ENV"
+          echo "APK_SIZE_BYTES=${APK_SIZE_BYTES}" >> "$GITHUB_ENV"
+          echo "APK staged: ${APK_NAME} (${APK_SIZE_BYTES} bytes, sha256=${APK_SHA256})"
           ls -lh dist/
 
       - name: Create GitHub Release
@@ -120,11 +158,61 @@ jobs:
           body: |
             Release automática de **HIfa Couple App** (`${{ env.RELEASE_TAG }}`).
 
+            ${{ inputs.changelog }}
+
             - ${{ env.SIGNING_NOTE }}
-            - Incluye únicamente el APK instalable firmado (`HIfa-Couple-App-${{ env.RELEASE_TAG }}.apk`).
+            - Incluye únicamente el APK instalable firmado (`${{ env.APK_FILE_NAME }}`).
+            - `versionCode: ${{ env.HIFA_VERSION_CODE }}`
+            - `minSupportedVersionCode: ${{ env.RELEASE_MIN_SUPPORTED_CODE }}`
+            - `mandatory: ${{ env.RELEASE_MANDATORY }}`
+            - `sha256: ${{ env.APK_SHA256 }}`
           prerelease: ${{ inputs.prerelease || false }}
           generate_release_notes: true
           files: dist/*.apk
+
+      - name: Notify Hifa Backend OTA endpoint (if MOBILE_RELEASE_TOKEN is set)
+        env:
+          MOBILE_RELEASE_TOKEN: ${{ secrets.MOBILE_RELEASE_TOKEN }}
+          CHANGELOG_TEXT: ${{ inputs.changelog }}
+        run: |
+          if [ -z "$MOBILE_RELEASE_TOKEN" ]; then
+            echo "MOBILE_RELEASE_TOKEN no configurado; omitiendo publicación directa al backend (la app igual detectará la release vía GitHub Releases)."
+            exit 0
+          fi
+
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_FILE_NAME}"
+          CHANGELOG_FINAL="${CHANGELOG_TEXT:-Versión ${RELEASE_TAG} de HIfa Couple App publicada automáticamente desde GitHub Actions.}"
+          PAYLOAD="$(jq -n \
+            --arg channel "$RELEASE_CHANNEL" \
+            --arg versionName "$HIFA_VERSION_NAME" \
+            --argjson versionCode "$HIFA_VERSION_CODE" \
+            --argjson minCode "$RELEASE_MIN_SUPPORTED_CODE" \
+            --argjson mandatory "$RELEASE_MANDATORY" \
+            --arg apkUrl "$APK_URL" \
+            --arg fileName "$APK_FILE_NAME" \
+            --argjson sizeBytes "$APK_SIZE_BYTES" \
+            --arg sha256 "$APK_SHA256" \
+            --arg changelog "$CHANGELOG_FINAL" \
+            '{
+              channel: $channel,
+              versionCode: $versionCode,
+              versionName: $versionName,
+              minSupportedVersionCode: $minCode,
+              mandatory: $mandatory,
+              apkUrl: $apkUrl,
+              fileName: $fileName,
+              sizeBytes: $sizeBytes,
+              sha256: $sha256,
+              changelog: $changelog,
+              source: "github-actions"
+            }')"
+
+          curl -fsSL -X POST "https://hifa-proyecto.vercel.app/api/v1/mobile/releases/publish" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${MOBILE_RELEASE_TOKEN}" \
+            -d "$PAYLOAD"
+          echo ""
+          echo "Metadata OTA publicada correctamente en el backend."
 
       - name: Clean up temporary keystore
         if: always()

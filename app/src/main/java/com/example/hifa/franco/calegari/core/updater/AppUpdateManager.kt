@@ -10,10 +10,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 sealed interface UpdateCheckResult {
@@ -41,8 +45,53 @@ object AppUpdateManager {
     }
 
     suspend fun checkForUpdate(
-        currentVersionName: String = BuildConfig.VERSION_NAME
+        currentVersionName: String = BuildConfig.VERSION_NAME,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        var backendOutcome: BackendVersionParseOutcome? = null
+        var backendSucceeded = false
+
+        // 1. Consultar primero /api/v1/mobile/version en el backend (incluye forceUpdate, minSupportedVersionCode y SHA-256)
+        try {
+            val backendUrl = "${BuildConfig.API_BASE_URL}mobile/version".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("currentVersionCode", currentVersionCode.toString())
+                ?.addQueryParameter("currentVersionName", currentVersionName)
+                ?.addQueryParameter("channel", "stable")
+                ?.build()
+
+            if (backendUrl != null) {
+                val req = Request.Builder()
+                    .url(backendUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "$GITHUB_REPO/$currentVersionName")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body.string()
+                        val parsed = AppUpdateVersionHelper.parseBackendVersionResponse(
+                            rawJson = body,
+                            currentVersionName = currentVersionName,
+                            currentVersionCode = currentVersionCode
+                        )
+                        if (parsed != null) {
+                            backendSucceeded = true
+                            backendOutcome = parsed
+                            if (parsed.update != null) {
+                                return@withContext UpdateCheckResult.UpdateAvailable(parsed.update)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            // Continuamos con fallback directo a GitHub Releases
+        }
+
+        // 2. Fallback directo a GitHub Releases (cubre el caso de releases recién creadas aún no sincronizadas o backend sin conexión)
+        val minHint = backendOutcome?.minSupportedVersionCode ?: 1
         try {
             val req = Request.Builder()
                 .url(LATEST_RELEASE_URL)
@@ -52,10 +101,16 @@ object AppUpdateManager {
 
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 404) {
-                    // Si aún no hay release estable, revisamos /releases?per_page=5
-                    return@withContext checkReleasesFallback(currentVersionName)
+                    return@withContext checkReleasesFallback(
+                        currentVersionName = currentVersionName,
+                        currentVersionCode = currentVersionCode,
+                        minSupportedVersionCodeHint = minHint
+                    )
                 }
                 if (!resp.isSuccessful) {
+                    if (backendSucceeded) {
+                        return@withContext UpdateCheckResult.UpToDate(currentVersionName)
+                    }
                     return@withContext UpdateCheckResult.Error(
                         "No se pudo consultar actualizaciones (HTTP ${resp.code})."
                     )
@@ -64,7 +119,9 @@ object AppUpdateManager {
                 val update = AppUpdateVersionHelper.parseSingleRelease(
                     rawJson = body,
                     currentVersionName = currentVersionName,
-                    allowPrerelease = false
+                    allowPrerelease = false,
+                    currentVersionCode = currentVersionCode,
+                    minSupportedVersionCodeHint = minHint
                 )
                 if (update != null) {
                     UpdateCheckResult.UpdateAvailable(update)
@@ -74,6 +131,9 @@ object AppUpdateManager {
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
+            if (backendSucceeded) {
+                return@withContext UpdateCheckResult.UpToDate(currentVersionName)
+            }
             UpdateCheckResult.Error(
                 e.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "Sin conexión para buscar actualizaciones."
@@ -81,7 +141,11 @@ object AppUpdateManager {
         }
     }
 
-    private fun checkReleasesFallback(currentVersionName: String): UpdateCheckResult {
+    private fun checkReleasesFallback(
+        currentVersionName: String,
+        currentVersionCode: Int,
+        minSupportedVersionCodeHint: Int
+    ): UpdateCheckResult {
         val req = Request.Builder()
             .url(RELEASES_LIST_URL)
             .header("Accept", "application/vnd.github+json")
@@ -101,7 +165,9 @@ object AppUpdateManager {
             val update = AppUpdateVersionHelper.findLatestUpdateFromList(
                 rawJson = body,
                 currentVersionName = currentVersionName,
-                allowPrerelease = false
+                allowPrerelease = false,
+                currentVersionCode = currentVersionCode,
+                minSupportedVersionCodeHint = minSupportedVersionCodeHint
             )
             return if (update != null) {
                 UpdateCheckResult.UpdateAvailable(update)
@@ -113,6 +179,19 @@ object AppUpdateManager {
 
     fun updatesDir(context: Context): File {
         return File(context.cacheDir, "updates").apply { mkdirs() }
+    }
+
+    fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 
     suspend fun downloadUpdateApk(
@@ -127,6 +206,7 @@ object AppUpdateManager {
         val safeTag = update.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val tempFile = File(dir, "HIfa-Couple-App-$safeTag.apk.part")
         val finalFile = File(dir, "HIfa-Couple-App-$safeTag.apk")
+        val expectedSha256 = AppUpdateVersionHelper.normalizeSha256(update.sha256)
 
         try {
             val req = Request.Builder()
@@ -134,6 +214,8 @@ object AppUpdateManager {
                 .header("Accept", "application/octet-stream")
                 .header("User-Agent", "$GITHUB_REPO/${BuildConfig.VERSION_NAME}")
                 .build()
+
+            val digest = if (expectedSha256.isNotBlank()) MessageDigest.getInstance("SHA-256") else null
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -157,6 +239,7 @@ object AppUpdateManager {
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
+                            digest?.update(buffer, 0, read)
                             downloaded += read
                             val now = System.currentTimeMillis()
                             if (now - lastEmitMs >= 100L) {
@@ -176,6 +259,17 @@ object AppUpdateManager {
                     IllegalStateException("El archivo descargado está vacío.")
                 )
             }
+
+            if (digest != null && expectedSha256.isNotBlank()) {
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    tempFile.delete()
+                    return@withContext Result.failure(
+                        SecurityException("La verificación de integridad SHA-256 del APK falló. Reintentá la descarga.")
+                    )
+                }
+            }
+
             if (finalFile.exists()) finalFile.delete()
             if (!tempFile.renameTo(finalFile)) {
                 tempFile.copyTo(finalFile, overwrite = true)
