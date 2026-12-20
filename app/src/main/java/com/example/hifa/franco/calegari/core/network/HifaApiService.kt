@@ -281,6 +281,23 @@ interface HifaApiService {
     @DELETE("roulettes/{id}")
     suspend fun deleteRoulette(@Path("id") id: Int): OkResponse
 
+    @GET("roulettes/export")
+    suspend fun exportRoulettes(
+        @Query("format") format: String = "hifa",
+        @Query("id") id: Int? = null
+    ): RouletteExportResponse
+
+    @POST("roulettes/import/preview")
+    suspend fun previewRouletteImport(
+        @Body request: RouletteImportPreviewRequest
+    ): RouletteImportPreviewResponse
+
+    @POST("roulettes/import/commit")
+    suspend fun commitRouletteImport(
+        @Body request: RouletteImportCommitRequest,
+        @Header("X-Idempotency-Key") idempotencyKey: String? = null
+    ): RouletteImportCommitResponse
+
     // Plans
     @GET("plans")
     suspend fun getPlans(): PlansResponse

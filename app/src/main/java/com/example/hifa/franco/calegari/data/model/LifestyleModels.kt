@@ -278,6 +278,95 @@ data class RouletteSingleResponse(
     val reason: String? = null
 )
 
+@Serializable
+data class RouletteExportResponse(
+    val ok: Boolean = true,
+    val format: String = "hifa",
+    val filename: String = "",
+    val mimeType: String = "application/json; charset=utf-8",
+    val content: String = "",
+    val count: Int = 0,
+    val roulettes: List<RouletteDto> = emptyList()
+)
+
+@Serializable
+data class RouletteImportFileDto(
+    val filename: String,
+    val content: String
+)
+
+@Serializable
+data class RouletteImportPreviewRequest(
+    val provider: String = "auto",
+    val filename: String? = null,
+    val content: String? = null,
+    val files: List<RouletteImportFileDto>? = null
+)
+
+@Serializable
+data class RouletteImportMeta(
+    val app: String? = null,
+    val fileformat: String? = null,
+    val appversion: String? = null,
+    val platform: String? = null,
+    val colors: List<String> = emptyList()
+)
+
+@Serializable
+data class RouletteImportItemDto(
+    val name: String = "",
+    val options: List<String> = emptyList(),
+    val valid: Boolean = true,
+    val error: String? = null,
+    val provider: String = "hifa",
+    val sourceFile: String? = null,
+    val duplicateOfId: Int? = null,
+    val duplicateOfName: String? = null,
+    val duplicateKind: String? = null,
+    val meta: RouletteImportMeta? = null
+)
+
+@Serializable
+data class RouletteImportSummaryDto(
+    val total: Int = 0,
+    val validCount: Int = 0,
+    val invalidCount: Int = 0,
+    val duplicateCount: Int = 0
+)
+
+@Serializable
+data class RouletteImportPreviewResponse(
+    val ok: Boolean = true,
+    val provider: String = "hifa",
+    val providersSupported: List<String> = emptyList(),
+    val items: List<RouletteImportItemDto> = emptyList(),
+    val summary: RouletteImportSummaryDto = RouletteImportSummaryDto()
+)
+
+@Serializable
+data class RouletteImportCommitItem(
+    val included: Boolean = true,
+    val name: String,
+    val options: List<String>
+)
+
+@Serializable
+data class RouletteImportCommitRequest(
+    val duplicateStrategy: String = "skip",
+    val roulettes: List<RouletteImportCommitItem>
+)
+
+@Serializable
+data class RouletteImportCommitResponse(
+    val ok: Boolean = true,
+    val duplicateStrategy: String = "skip",
+    val createdCount: Int = 0,
+    val updatedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val deduplicated: Boolean = false,
+    val roulettes: List<RouletteDto> = emptyList()
+)
+
 // --- Plans & Journaling ---
 @Serializable
 data class PlanMediaDto(

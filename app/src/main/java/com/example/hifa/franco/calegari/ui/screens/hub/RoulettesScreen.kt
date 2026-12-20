@@ -100,6 +100,9 @@ fun RoulettesScreen(
     var editingRoulette by remember { mutableStateOf<RouletteDto?>(null) }
     var editorIdempotencyKey by remember { mutableStateOf("") }
     var confirmDeleteRoulette by remember { mutableStateOf<RouletteDto?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportTargetId by remember { mutableStateOf<Int?>(null) }
 
     val rotation = remember { Animatable(0f) }
     var isSpinning by remember { mutableStateOf(false) }
@@ -233,6 +236,35 @@ fun RoulettesScreen(
                     }
                 }
 
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilledTonalButton(
+                        onClick = { showImportDialog = true },
+                        enabled = !isSpinning && !isSaving,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Importar")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            exportTargetId = null
+                            showExportDialog = true
+                        },
+                        enabled = !isSpinning && !isSaving && roulettes.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.IosShare, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exportar")
+                    }
+                }
+
                 if (roulettes.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         items(roulettes, key = { it.id }) { r ->
@@ -313,6 +345,15 @@ fun RoulettesScreen(
                     }
                     if (!isFallbackPreset) {
                         Row {
+                            IconButton(
+                                enabled = !isSpinning && !isSaving,
+                                onClick = {
+                                    exportTargetId = active.id
+                                    showExportDialog = true
+                                }
+                            ) {
+                                Icon(Icons.Rounded.IosShare, contentDescription = "Exportar ruleta")
+                            }
                             IconButton(onClick = {
                                 editingRoulette = active
                                 showEditor = true
@@ -635,6 +676,36 @@ fun RoulettesScreen(
                         isSaving = false
                     }
                 }
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        RouletteImportDialog(
+            repo = repo,
+            onDismiss = { showImportDialog = false },
+            onImportSuccess = { result ->
+                showImportDialog = false
+                winner = null
+                error = null
+                statusNotice = RoulettePortabilityUtils.formatCommitSummary(result)
+                scope.launch {
+                    val preferred = result.roulettes.firstOrNull()?.id
+                    load(forceNetwork = true, preferredId = preferred)
+                }
+            }
+        )
+    }
+
+    if (showExportDialog) {
+        RouletteExportDialog(
+            repo = repo,
+            roulettes = roulettes,
+            initialRouletteId = exportTargetId,
+            onDismiss = { showExportDialog = false },
+            onExportFeedback = { msg ->
+                error = null
+                statusNotice = msg
             }
         )
     }

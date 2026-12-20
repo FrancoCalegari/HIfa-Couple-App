@@ -505,6 +505,46 @@ class HifaRepository(
     suspend fun updateRoulette(id: Int, name: String, options: List<String>) = safeApiCall(tag = "roulettes/update") { api.updateRoulette(id, RouletteRequest(name, options)) }
     suspend fun deleteRoulette(id: Int) = safeApiCall(tag = "roulettes/delete") { api.deleteRoulette(id) }
 
+    suspend fun exportRoulettes(
+        format: String = "hifa",
+        id: Int? = null
+    ): ApiResult<RouletteExportResponse> = safeApiCall(tag = "roulettes/export") {
+        api.exportRoulettes(format = format, id = id)
+    }
+
+    suspend fun previewRouletteImport(
+        provider: String = "auto",
+        filename: String? = null,
+        content: String? = null,
+        files: List<RouletteImportFileDto>? = null
+    ): ApiResult<RouletteImportPreviewResponse> = safeApiCall(tag = "roulettes/import/preview") {
+        api.previewRouletteImport(
+            RouletteImportPreviewRequest(
+                provider = provider,
+                filename = filename,
+                content = content,
+                files = files
+            )
+        )
+    }
+
+    suspend fun commitRouletteImport(
+        roulettes: List<RouletteImportCommitItem>,
+        duplicateStrategy: String = "skip",
+        idempotencyKey: String? = null
+    ): ApiResult<RouletteImportCommitResponse> {
+        val resolvedKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+        return safeApiCall(tag = "roulettes/import/commit") {
+            api.commitRouletteImport(
+                request = RouletteImportCommitRequest(
+                    duplicateStrategy = duplicateStrategy,
+                    roulettes = roulettes
+                ),
+                idempotencyKey = resolvedKey
+            )
+        }
+    }
+
     // Plans
     suspend fun getPlans(forceNetwork: Boolean = false): ApiResult<PlansResponse> = safeApiCallCached(
         cacheKey = HifaCacheKeys.PLANS,

@@ -29,6 +29,7 @@ import com.example.hifa.franco.calegari.core.updater.GitHubReleaseDto
 import com.example.hifa.franco.calegari.data.model.*
 import com.example.hifa.franco.calegari.ui.components.formatMoney
 import com.example.hifa.franco.calegari.ui.screens.hub.Dice3DMath
+import com.example.hifa.franco.calegari.ui.screens.hub.RoulettePortabilityUtils
 import com.example.hifa.franco.calegari.widget.WidgetSnapshotHelpers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -1667,5 +1668,82 @@ class HifaCoreUnitTest {
         assertFalse(parsedNormal.deduplicated)
         assertNull(parsedNormal.reason)
         assertEquals(43, parsedNormal.roulette?.id)
+    }
+
+    @Test
+    fun roulettePortability_parsesPreviewCommitExportAndHelpers() {
+        val json = Json { ignoreUnknownKeys = true }
+
+        val previewPayload = """
+            {
+              "ok": true,
+              "provider": "decision_roulette",
+              "providersSupported": ["hifa", "decision_roulette"],
+              "items": [
+                {
+                  "name": "materias",
+                  "options": ["contratos", "obligaciones"],
+                  "valid": true,
+                  "error": null,
+                  "provider": "decision_roulette",
+                  "sourceFile": "decisionroulette_20261220.tdr",
+                  "duplicateOfId": 5,
+                  "duplicateOfName": "materias",
+                  "duplicateKind": "name",
+                  "meta": {
+                    "app": "es.treebit.decisionroulette",
+                    "fileformat": "v1",
+                    "appversion": "3.0.114",
+                    "platform": "android",
+                    "colors": ["#FFD157", "#FF2842"]
+                  }
+                }
+              ],
+              "summary": { "total": 1, "validCount": 1, "invalidCount": 0, "duplicateCount": 1 }
+            }
+        """.trimIndent()
+
+        val preview = json.decodeFromString(RouletteImportPreviewResponse.serializer(), previewPayload)
+        assertTrue(preview.ok)
+        assertEquals("decision_roulette", preview.provider)
+        assertEquals(1, preview.items.size)
+        assertEquals("materias", preview.items[0].name)
+        assertEquals(5, preview.items[0].duplicateOfId)
+        assertEquals(listOf("#FFD157", "#FF2842"), preview.items[0].meta?.colors)
+        assertEquals(1, preview.summary.duplicateCount)
+
+        val exportPayload = """
+            {
+              "ok": true,
+              "format": "tdr",
+              "filename": "materias.tdr",
+              "mimeType": "text/plain; charset=utf-8",
+              "content": "app:es.treebit.decisionroulette\nfileformat:v1",
+              "count": 1
+            }
+        """.trimIndent()
+        val export = json.decodeFromString(RouletteExportResponse.serializer(), exportPayload)
+        assertEquals("tdr", export.format)
+        assertEquals("materias.tdr", export.filename)
+        assertEquals("text/plain", RoulettePortabilityUtils.shareMimeType(export.mimeType, export.format))
+
+        val commitPayload = """
+            {
+              "ok": true,
+              "duplicateStrategy": "rename",
+              "createdCount": 1,
+              "updatedCount": 0,
+              "skippedCount": 0,
+              "roulettes": [{ "id": 12, "couple_id": 1, "name": "materias (2)", "options": ["contratos", "obligaciones"] }]
+            }
+        """.trimIndent()
+        val commit = json.decodeFromString(RouletteImportCommitResponse.serializer(), commitPayload)
+        assertEquals(1, commit.createdCount)
+        assertEquals("materias (2)", commit.roulettes.first().name)
+        assertTrue(RoulettePortabilityUtils.formatCommitSummary(commit).contains("1 creada(s)"))
+        assertEquals("Decision Roulette (.tdr)", RoulettePortabilityUtils.providerLabel("decision_roulette"))
+        assertEquals("Hifa (.json)", RoulettePortabilityUtils.providerLabel("hifa"))
+        assertNotNull(RoulettePortabilityUtils.parseHexColorOrNull("#FFD157"))
+        assertNull(RoulettePortabilityUtils.parseHexColorOrNull("invalid"))
     }
 }
