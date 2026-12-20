@@ -273,7 +273,9 @@ data class RouletteRequest(
 data class RouletteSingleResponse(
     val ok: Boolean = true,
     val id: Int = 0,
-    val roulette: RouletteDto? = null
+    val roulette: RouletteDto? = null,
+    val deduplicated: Boolean = false,
+    val reason: String? = null
 )
 
 // --- Plans & Journaling ---

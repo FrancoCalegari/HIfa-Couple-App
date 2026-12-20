@@ -270,7 +270,10 @@ interface HifaApiService {
     suspend fun getRoulettes(): RoulettesResponse
 
     @POST("roulettes")
-    suspend fun createRoulette(@Body request: RouletteRequest): RouletteSingleResponse
+    suspend fun createRoulette(
+        @Body request: RouletteRequest,
+        @Header("X-Idempotency-Key") idempotencyKey: String? = null
+    ): RouletteSingleResponse
 
     @PUT("roulettes/{id}")
     suspend fun updateRoulette(@Path("id") id: Int, @Body request: RouletteRequest): RouletteSingleResponse

@@ -42,6 +42,7 @@ import com.example.hifa.franco.calegari.ui.theme.HifaLogoBlue
 import com.example.hifa.franco.calegari.ui.theme.HifaLogoTeal
 import com.example.hifa.franco.calegari.ui.theme.HifaWarning
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -89,12 +90,15 @@ fun RoulettesScreen(
     var roulettes by remember { mutableStateOf<List<RouletteDto>>(emptyList()) }
     var selected by remember { mutableStateOf<RouletteDto?>(null) }
     var isLoading by remember { mutableStateOf(true) }
+    var isSaving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
     var winner by remember { mutableStateOf<String?>(null) }
     var soundEnabled by remember { mutableStateOf(true) }
 
     var showEditor by remember { mutableStateOf(false) }
     var editingRoulette by remember { mutableStateOf<RouletteDto?>(null) }
+    var editorIdempotencyKey by remember { mutableStateOf("") }
     var confirmDeleteRoulette by remember { mutableStateOf<RouletteDto?>(null) }
 
     val rotation = remember { Animatable(0f) }
@@ -109,14 +113,14 @@ fun RoulettesScreen(
         onDispose { runCatching { toneGen?.release() } }
     }
 
-    suspend fun load() {
+    suspend fun load(forceNetwork: Boolean = false, preferredId: Int? = null) {
         isLoading = true
         error = null
-        when (val res = repo.getRoulettes()) {
+        when (val res = repo.getRoulettes(forceNetwork = forceNetwork)) {
             is ApiResult.Success -> {
                 roulettes = res.data.roulettes
-                val currentId = selected?.id
-                selected = roulettes.find { it.id == currentId } ?: roulettes.firstOrNull()
+                val targetId = preferredId ?: selected?.id
+                selected = roulettes.find { it.id == targetId } ?: roulettes.firstOrNull()
             }
             is ApiResult.Error -> error = res.message
         }
@@ -160,10 +164,14 @@ fun RoulettesScreen(
                             contentDescription = if (soundEnabled) "Silenciar sonido" else "Activar sonido"
                         )
                     }
-                    IconButton(onClick = {
-                        editingRoulette = null
-                        showEditor = true
-                    }) {
+                    IconButton(
+                        enabled = !isSaving,
+                        onClick = {
+                            editingRoulette = null
+                            editorIdempotencyKey = UUID.randomUUID().toString()
+                            showEditor = true
+                        }
+                    ) {
                         Icon(Icons.Rounded.Add, contentDescription = "Nueva Ruleta")
                     }
                 }
@@ -186,6 +194,44 @@ fun RoulettesScreen(
                     .padding(16.dp)
             ) {
                 HifaErrorBanner(message = error, onDismiss = { error = null })
+
+                if (!statusNotice.isNullOrBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = statusNotice!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { statusNotice = null },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Cerrar aviso",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (roulettes.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -214,15 +260,31 @@ fun RoulettesScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(roulettePresets, key = { it.id }) { preset ->
                             AssistChip(
+                                enabled = !isSpinning && !isSaving,
                                 onClick = {
-                                    if (!isSpinning) {
+                                    if (!isSpinning && !isSaving) {
                                         scope.launch {
-                                            when (val res = repo.createRoulette(preset.name, preset.options)) {
-                                                is ApiResult.Success -> {
-                                                    load()
-                                                    selected = res.data.roulette ?: selected
+                                            isSaving = true
+                                            error = null
+                                            statusNotice = null
+                                            val requestKey = UUID.randomUUID().toString()
+                                            try {
+                                                when (val res = repo.createRoulette(preset.name, preset.options, idempotencyKey = requestKey)) {
+                                                    is ApiResult.Success -> {
+                                                        val saved = res.data.roulette
+                                                        val savedId = saved?.id ?: res.data.id.takeIf { it > 0 }
+                                                        if (res.data.deduplicated) {
+                                                            statusNotice = "La ruleta \"${saved?.name ?: preset.name}\" ya existía; se seleccionó sin duplicarla."
+                                                        }
+                                                        load(forceNetwork = true, preferredId = savedId)
+                                                        if (saved != null && selected == null) {
+                                                            selected = saved
+                                                        }
+                                                    }
+                                                    is ApiResult.Error -> error = res.message
                                                 }
-                                                is ApiResult.Error -> error = res.message
+                                            } finally {
+                                                isSaving = false
                                             }
                                         }
                                     }
@@ -370,16 +432,16 @@ fun RoulettesScreen(
     }
 
     if (showEditor) {
-        var name by remember { mutableStateOf(editingRoulette?.name ?: "") }
-        val options = remember {
+        var name by remember(editingRoulette?.id, editorIdempotencyKey) { mutableStateOf(editingRoulette?.name ?: "") }
+        val options = remember(editingRoulette?.id, editorIdempotencyKey) {
             mutableStateListOf<String>().apply {
                 addAll(editingRoulette?.options ?: listOf("Opción 1", "Opción 2"))
             }
         }
-        var newOptionText by remember { mutableStateOf("") }
+        var newOptionText by remember(editingRoulette?.id, editorIdempotencyKey) { mutableStateOf("") }
 
         AlertDialog(
-            onDismissRequest = { showEditor = false },
+            onDismissRequest = { if (!isSaving) showEditor = false },
             title = { Text(if (editingRoulette == null) "Nueva Ruleta" else "Editar Ruleta") },
             text = {
                 Column(
@@ -392,6 +454,7 @@ fun RoulettesScreen(
                             roulettePresets.forEach { preset ->
                                 FilterChip(
                                     selected = name == preset.name,
+                                    enabled = !isSaving,
                                     onClick = {
                                         name = preset.name
                                         options.clear()
@@ -405,6 +468,7 @@ fun RoulettesScreen(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
+                        enabled = !isSaving,
                         label = { Text("Nombre *") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -419,6 +483,7 @@ fun RoulettesScreen(
                             OutlinedTextField(
                                 value = opt,
                                 onValueChange = { options[idx] = it },
+                                enabled = !isSaving,
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -430,7 +495,7 @@ fun RoulettesScreen(
                                         options[idx] = tmp
                                     }
                                 },
-                                enabled = idx > 0,
+                                enabled = !isSaving && idx > 0,
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Subir")
@@ -443,14 +508,14 @@ fun RoulettesScreen(
                                         options[idx] = tmp
                                     }
                                 },
-                                enabled = idx < options.lastIndex,
+                                enabled = !isSaving && idx < options.lastIndex,
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Bajar")
                             }
                             IconButton(
                                 onClick = { if (options.size > 2) options.removeAt(idx) },
-                                enabled = options.size > 2,
+                                enabled = !isSaving && options.size > 2,
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Quitar")
@@ -464,6 +529,7 @@ fun RoulettesScreen(
                         OutlinedTextField(
                             value = newOptionText,
                             onValueChange = { newOptionText = it },
+                            enabled = !isSaving,
                             label = { Text("Nueva opción") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -476,34 +542,72 @@ fun RoulettesScreen(
                                     newOptionText = ""
                                 }
                             },
-                            enabled = newOptionText.isNotBlank()
+                            enabled = !isSaving && newOptionText.isNotBlank()
                         ) { Text("Agregar") }
                     }
                 }
             },
             confirmButton = {
-                val cleaned = options.map { it.trim() }.filter { it.isNotEmpty() }
+                val pendingOption = newOptionText.trim()
+                val cleaned = buildList {
+                    options.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(it) }
+                    if (pendingOption.isNotEmpty()) add(pendingOption)
+                }
                 Button(
                     onClick = {
+                        if (isSaving) return@Button
                         scope.launch {
-                            val res = if (editingRoulette == null) {
-                                repo.createRoulette(name.trim(), cleaned)
-                            } else {
-                                repo.updateRoulette(editingRoulette!!.id, name.trim(), cleaned)
-                            }
-                            when (res) {
-                                is ApiResult.Success -> {
-                                    showEditor = false
-                                    load()
+                            isSaving = true
+                            error = null
+                            statusNotice = null
+                            try {
+                                val res = if (editingRoulette == null) {
+                                    repo.createRoulette(
+                                        name = name.trim(),
+                                        options = cleaned,
+                                        idempotencyKey = editorIdempotencyKey.ifBlank { UUID.randomUUID().toString() }
+                                    )
+                                } else {
+                                    repo.updateRoulette(editingRoulette!!.id, name.trim(), cleaned)
                                 }
-                                is ApiResult.Error -> error = res.message
+                                when (res) {
+                                    is ApiResult.Success -> {
+                                        val saved = res.data.roulette
+                                        val savedId = saved?.id ?: res.data.id.takeIf { it > 0 } ?: editingRoulette?.id
+                                        if (res.data.deduplicated) {
+                                            statusNotice = "La ruleta \"${saved?.name ?: name.trim()}\" ya existía; se seleccionó sin duplicarla."
+                                        }
+                                        showEditor = false
+                                        winner = null
+                                        load(forceNetwork = true, preferredId = savedId)
+                                    }
+                                    is ApiResult.Error -> error = res.message
+                                }
+                            } finally {
+                                isSaving = false
                             }
                         }
                     },
-                    enabled = name.isNotBlank() && cleaned.size >= 2
-                ) { Text("Guardar") }
+                    enabled = !isSaving && name.isNotBlank() && cleaned.size >= 2
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Guardando...")
+                    } else {
+                        Text("Guardar")
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancelar") } }
+            dismissButton = {
+                TextButton(
+                    enabled = !isSaving,
+                    onClick = { showEditor = false }
+                ) { Text("Cancelar") }
+            }
         )
     }
 
@@ -514,9 +618,22 @@ fun RoulettesScreen(
             onDismiss = { confirmDeleteRoulette = null },
             onConfirm = {
                 confirmDeleteRoulette = null
+                if (isSaving) return@ConfirmDeleteDialog
                 scope.launch {
-                    repo.deleteRoulette(r.id)
-                    load()
+                    isSaving = true
+                    error = null
+                    statusNotice = null
+                    try {
+                        when (val res = repo.deleteRoulette(r.id)) {
+                            is ApiResult.Success -> {
+                                if (selected?.id == r.id) winner = null
+                                load(forceNetwork = true)
+                            }
+                            is ApiResult.Error -> error = res.message
+                        }
+                    } finally {
+                        isSaving = false
+                    }
                 }
             }
         )

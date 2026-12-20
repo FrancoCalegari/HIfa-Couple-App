@@ -20,6 +20,7 @@ import kotlinx.serialization.KSerializer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 class HifaRepository(
     private val api: HifaApiService,
@@ -491,7 +492,16 @@ class HifaRepository(
         forceNetwork = forceNetwork
     ) { api.getRoulettes() }
 
-    suspend fun createRoulette(name: String, options: List<String>) = safeApiCall(tag = "roulettes/create") { api.createRoulette(RouletteRequest(name, options)) }
+    suspend fun createRoulette(
+        name: String,
+        options: List<String>,
+        idempotencyKey: String? = null
+    ): ApiResult<RouletteSingleResponse> {
+        val resolvedKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+        return safeApiCall(tag = "roulettes/create") {
+            api.createRoulette(RouletteRequest(name, options), idempotencyKey = resolvedKey)
+        }
+    }
     suspend fun updateRoulette(id: Int, name: String, options: List<String>) = safeApiCall(tag = "roulettes/update") { api.updateRoulette(id, RouletteRequest(name, options)) }
     suspend fun deleteRoulette(id: Int) = safeApiCall(tag = "roulettes/delete") { api.deleteRoulette(id) }
 

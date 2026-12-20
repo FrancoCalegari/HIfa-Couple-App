@@ -1636,4 +1636,36 @@ class HifaCoreUnitTest {
         assertFalse(notes.lowercase().contains("apk"))
         assertFalse(notes.contains("hifa-ota"))
     }
+
+    @Test
+    fun rouletteSingleResponse_parsesDeduplicatedMetadataAndDefaults() {
+        val json = Json { ignoreUnknownKeys = true }
+        val dedupPayload = """
+            {
+              "ok": true,
+              "deduplicated": true,
+              "reason": "idempotency_key",
+              "id": 42,
+              "roulette": {
+                "id": 42,
+                "couple_id": 7,
+                "name": "¿Qué comemos hoy?",
+                "options": ["Pizza", "Sushi"]
+              }
+            }
+        """.trimIndent()
+        val parsedDedup = json.decodeFromString(RouletteSingleResponse.serializer(), dedupPayload)
+        assertTrue(parsedDedup.ok)
+        assertTrue(parsedDedup.deduplicated)
+        assertEquals("idempotency_key", parsedDedup.reason)
+        assertEquals(42, parsedDedup.id)
+        assertEquals("¿Qué comemos hoy?", parsedDedup.roulette?.name)
+        assertEquals(listOf("Pizza", "Sushi"), parsedDedup.roulette?.options)
+
+        val normalPayload = """{"ok": true, "id": 43, "roulette": {"id": 43, "name": "Cine", "options": ["Acción", "Comedia"]}}"""
+        val parsedNormal = json.decodeFromString(RouletteSingleResponse.serializer(), normalPayload)
+        assertFalse(parsedNormal.deduplicated)
+        assertNull(parsedNormal.reason)
+        assertEquals(43, parsedNormal.roulette?.id)
+    }
 }
